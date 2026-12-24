@@ -1149,7 +1149,8 @@ void LiveEngine::setMidiOutDirect(std::function<void(const std::string&, const u
 
 void LiveEngine::setControl(const std::string& uid, float v, float vel) {
   d->syncSettings(); v = std::clamp(v, 0.f, 1.f);
-  const GControl* c = d->find(uid); if (!c) { d->ctl(uid)->value = v; return; }
+  const GControl* at = d->find(uid); if (!at) { d->ctl(uid)->value = v; return; }
+  const GControl copy = *at, *c = &copy;   // an action may change the patch, which frees the graph with its controls
   const float was = d->value(*c); c->st->value = v; c->st->fromHw = false;
   if (c->mapped) { d->apply(*c, v, vel, v >= 0.5f && (was < 0.5f || (c->maps.size() && c->maps[0].m.kind == Mapping::DoAction)), false, nowNs()); c->st->picked = c->st->hw >= 0 && std::fabs(c->st->hw - v) < 0.02f; return; }
   // Not mapped: as if its hardware had moved.
