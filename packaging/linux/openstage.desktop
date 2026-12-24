@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=OpenStage
+Comment=Play your instruments and effects live
+Exec=openstage %f
+Icon=openstage
+Categories=AudioVideo;Audio;Midi;Music;
+Terminal=false
+StartupWMClass=openstage

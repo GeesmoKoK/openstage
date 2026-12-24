@@ -1,0 +1,367 @@
+#include "session.h"
+#include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QStandardPaths>
+#include <functional>
+#include "audio/vst3_processor.h"
+#include "format/concert_file.h"
+#include "library.h"
+
+namespace osg::ui {
+
+QString dataDir(const QString& sub) {
+  const QString d = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + (sub.isEmpty() ? "" : "/" + sub);
+  QDir().mkpath(d);
+  return d;
+}
+bool Session::headless() { return QGuiApplication::platformName() == "offscreen" || qEnvironmentVariableIsSet("OPENSTAGE_NULL_AUDIO"); }
+
+Session::Session(QObject* parent) : QObject(parent) {
+  clock_.start();
+  loadSettings();
+  engine.onPatchChanged = [this](const std::string& uid) {
+    if (node_ != uid && node().kind == Node::Patch) { node_ = uid; if (focus_ == OnStrip && !strip()) focus_ = OnNode; emit selectionChanged(); }
+    emit liveChanged();
+  };
+  engine.onMidi = [this](const MidiIn& m, bool used) {
+    if (m.status < 0xf8) lastMidi = now();
+    midiLog.push_back({now(), m, used}); ++midiTotal;
+    if (midiLog.size() > 5000) midiLog.pop_front();
+  };
+  engine.onUiAction = [this](Action a, float v) { emit uiAction(int(a), v); };
+  engine.midiOut = [this](const std::string& port, const uint8_t* d, size_t n) { if (midi_) midi_->send("out:" + port, d, n, 0); };
+  connect(&tick_, &QTimer::timeout, this, [this] { engine.poll(); emit tick(); });
+  tick_.start(33);
+  connect(&auto_, &QTimer::timeout, this, &Session::autosave);
+  auto_.start(60000);
+  adopt(newConcert(), true);
+}
+Session::~Session() {
+  if (midi_) midi_->setInputCallback({});
+  midi_.reset();
+  engine.closeAudio();
+  engine.setConcert(nullptr);
+}
+
+// ---------------------------------------------------------------- files
+void Session::adopt(std::unique_ptr<ConcertDoc> d, bool asSaved) {
+  engine.setConcert(nullptr);
+  doc_ = std::move(d);
+  undo_.clear(); redo_.clear(); savedDepth_ = asSaved ? 0 : -1;
+  controls_.clear(); strip_.clear(); focus_ = OnNode;
+  engine.setConcert(doc_.get());
+  const auto ps = patches(root());
+  node_ = ps.empty() ? root().uid : ps[0]->uid;
+  if (!ps.empty()) engine.selectPatch(node_);
+  std::function<void(Node&)> rest = [&](Node& n) { for (auto& c : n.layout.controls) if (c.type == ControlType::PitchWheel) engine.setControl(c.uid, .5f); for (auto& k : n.children) rest(*k); }; rest(root());   // a bend wheel rests in the middle
+  emit fileChanged(); emit changed(); emit selectionChanged(); emit liveChanged();
+}
+void Session::create(const QString& name) { if (autosaved_) discardRecovery(); adopt(makeTemplate(name), true); }
+bool Session::open(const QString& p, QString* error) {
+  std::string err;
+  auto d = readConcert(p.toStdString(), &err);
+  if (!d || !d->root) { if (error) *error = err.empty() ? tr("The concert could not be read.") : q(err); return false; }
+  d->path = p.toStdString();
+  if (autosaved_) discardRecovery();
+  adopt(std::move(d), true); addRecent(p);
+  return true;
+}
+bool Session::save(const QString& to, QString* error) {
+  QString p = to.isEmpty() ? path() : to;
+  if (p.isEmpty()) { if (error) *error = tr("The concert has no file yet."); return false; }
+  if (!p.endsWith(".concert")) p += ".concert";
+  captureStates();
+  if (p != path() || root().name == "Untitled Concert") root().name = QFileInfo(p).completeBaseName().toStdString();
+  std::string err;
+  if (!writeConcert(*doc_, p.toStdString(), &err)) { if (error) *error = err.empty() ? tr("The concert could not be written.") : q(err); return false; }
+  doc_->path = p.toStdString(); savedDepth_ = int(undo_.size());
+  if (!undo_.empty()) undo_.back().key.clear();         // later edits start a new step
+  addRecent(p); if (autosaved_) discardRecovery();
+  emit fileChanged(); emit tweaked();
+  return true;
+}
+QString Session::title() const { return path().isEmpty() ? q(doc_->root->name) : QFileInfo(path()).completeBaseName(); }
+QStringList Session::recent() const {
+  QStringList out;
+  for (auto& f : QSettings().value("recent").toStringList()) if (QFileInfo::exists(f)) out << f;
+  return out;
+}
+void Session::addRecent(const QString& p) {
+  const QString full = QFileInfo(p).absoluteFilePath();
+  auto r = recent(); r.removeAll(full); r.prepend(full);
+  QSettings().setValue("recent", QStringList(r.mid(0, 12)));
+}
+static QString autosavePath() { return dataDir("autosave") + "/session.concert"; }
+void Session::autosave() {
+  if (!dirty()) return;
+  captureStates();
+  std::string err;
+  if (writeConcert(*doc_, autosavePath().toStdString(), &err)) { QSettings().setValue("autosave/original", path()); autosaved_ = true; }
+}
+std::optional<Session::Recovery> Session::recoverable() const {
+  if (autosaved_ || !QFileInfo::exists(autosavePath())) return {};
+  return Recovery{autosavePath(), QSettings().value("autosave/original").toString()};
+}
+bool Session::recover(QString* error) {
+  const auto r = recoverable();
+  std::string err;
+  auto d = r ? readConcert(r->file.toStdString(), &err) : nullptr;
+  if (!d || !d->root) { if (error) *error = q(err); return false; }
+  d->path = r->original.toStdString();
+  adopt(std::move(d), false); autosaved_ = true;
+  return true;
+}
+void Session::discardRecovery() {
+  const QFileInfo f(autosavePath());
+  if (f.isDir()) QDir(f.filePath()).removeRecursively(); else if (f.exists()) QFile::remove(f.filePath());
+  autosaved_ = false;
+}
+
+// ---------------------------------------------------------------- undo
+static size_t bytesOf(const Node& n) {
+  size_t b = 2000 + n.rawPlist.size() + n.layout.raw.size() + n.layout.controls.size() * 500;
+  for (auto& s : n.strips) { b += 1000 + s->rawCst.size() + s->rawPlist.size() + s->instrument.state.size(); for (auto& f : s->audioFx) b += 200 + f.state.size(); }
+  for (auto& [_, v] : n.mappings) for (auto& m : v) b += 200 + m.raw.size();
+  for (auto& c : n.children) b += bytesOf(*c);
+  return b;
+}
+void Session::edit(const QString& name, const std::function<void()>& change, const QString& key) {
+  const bool merge = !key.isEmpty() && !undo_.empty() && undo_.back().key == key && int(undo_.size()) != savedDepth_ &&
+                     (key.startsWith('#') || now() - lastEdit_ < 1200);
+  if (!merge) {
+    if (savedDepth_ > int(undo_.size())) savedDepth_ = -1;     // the saved state was ahead and is gone
+    undo_.push_back({name, key, cloneDoc(*doc_), bytesOf(root())});
+    size_t total = 0; for (auto& i : undo_) total += i.size;
+    while (undo_.size() > 1 && (undo_.size() > 200 || total > (size_t(400) << 20))) { total -= undo_.front().size; undo_.erase(undo_.begin()); --savedDepth_; if (savedDepth_ < 0) savedDepth_ = -1; }
+  }
+  redo_.clear(); lastEdit_ = now();
+  change();
+  afterChange(key.isEmpty());
+}
+void Session::step(bool back) {
+  auto &from = back ? undo_ : redo_, &to = back ? redo_ : undo_;
+  if (from.empty()) return;
+  Item i = std::move(from.back()); from.pop_back();
+  std::swap(*doc_, *i.doc); std::swap(doc_->path, i.doc->path);
+  i.key.clear(); to.push_back(std::move(i));
+  afterChange(true); emit selectionChanged(); emit liveChanged();
+}
+void Session::undo() { step(true); }
+void Session::redo() { step(false); }
+void Session::checkSelection() {
+  if (pathTo(root(), node_).empty()) {
+    const auto live = engine.currentPatch(); const auto ps = patches(root());
+    node_ = !pathTo(root(), live).empty() ? live : ps.empty() ? root().uid : ps[0]->uid;
+    if (!ps.empty() && node_ != live && node().kind == Node::Patch) engine.selectPatch(node_);
+  }
+  if (focus_ == OnStrip && !strip()) { strip_.clear(); focus_ = OnNode; }
+  QStringList keep; for (auto& c : controls_) if (control(c)) keep << c;
+  controls_ = keep; if (focus_ == OnControl && controls_.isEmpty()) focus_ = OnNode;
+}
+void Session::afterChange(bool structure) {
+  if (structure) checkSelection();
+  engine.changed();
+  if (structure) emit changed(); else emit tweaked();
+  emit fileChanged();
+}
+
+// ---------------------------------------------------------------- selection
+Node& Session::node() { auto p = pathTo(root(), node_); return p.empty() ? root() : *p.back(); }
+std::vector<Node*> Session::nodePath() { auto p = pathTo(root(), node_); return p.empty() ? std::vector<Node*>{&root()} : p; }
+std::vector<Node*> Session::livePath() { auto p = pathTo(root(), engine.currentPatch()); return p.empty() ? nodePath() : p; }
+void Session::selectNode(const std::string& uid) {
+  auto p = pathTo(root(), uid);
+  if (p.empty()) return;
+  node_ = uid; focus_ = OnNode; strip_.clear();
+  if (p.back()->kind == Node::Patch && engine.currentPatch() != uid) { engine.selectPatch(uid); emit liveChanged(); }
+  emit selectionChanged();
+}
+void Session::selectStrip(const std::string& uid) { if (strip_ == uid && focus_ == OnStrip) return; strip_ = uid; focus_ = uid.empty() ? OnNode : OnStrip; emit selectionChanged(); }
+void Session::selectControls(const QStringList& c) {
+  if (controls_ == c && (focus_ == OnControl) == !c.isEmpty()) return;
+  controls_ = c; if (!c.isEmpty()) focus_ = OnControl; else if (focus_ == OnControl) focus_ = OnNode;
+  emit selectionChanged();
+}
+Node* Session::layoutOwner() { auto p = nodePath(); for (auto i = p.rbegin(); i != p.rend(); ++i) if ((*i)->hasLayout) return *i; return &root(); }
+ScreenControl* Session::control(const QString& uid) { for (auto& c : layout().controls) if (c.uid == uid.toStdString()) return &c; return nullptr; }
+
+// ---------------------------------------------------------------- strips
+Node* Session::ownerOf(const std::string& uid) {
+  std::function<Node*(Node&)> f = [&](Node& n) -> Node* {
+    for (auto& s : n.strips) if (s->uid == uid) return &n;
+    for (auto& c : n.children) if (auto* r = f(*c)) return r;
+    return nullptr;
+  };
+  return f(root());
+}
+Slot* Session::slot(const std::string& uid, int i) {
+  Strip* s = findStrip(root(), uid);
+  if (!s) return nullptr;
+  if (i < 0) return &s->instrument;
+  auto& v = i >= 100 ? s->midiFx : s->audioFx; i %= 100;
+  return i < int(v.size()) ? &v[i] : nullptr;
+}
+static void eachMapping(Node& n, const std::function<void(Mapping&)>& fn) {
+  for (auto& [_, v] : n.mappings) for (auto& m : v) if (m.kind == Mapping::Plugin) fn(m);
+  for (auto& c : n.children) eachMapping(*c, fn);
+}
+void Session::shiftSlots(const std::string& strip, int from, int by, int gone) {
+  eachMapping(root(), [&](Mapping& m) {
+    if (m.strip != strip || m.slot < from || m.slot / 100 != from / 100) return;
+    if (m.slot == gone) m.strip.clear(); else m.slot += by;
+    m.raw.clear();
+  });
+}
+void Session::moveSlot(const std::string& from, int slotNo, const std::string& to, int at, bool copy) {
+  if (!slot(from, slotNo) || (from == to && slotNo == at) || at < -1) return;
+  captureStates();
+  edit(copy ? tr("Copy a plug-in") : tr("Move a plug-in"), [&] {
+    Strip *a = findStrip(root(), from), *b = findStrip(root(), to); if (!a || !b) return;
+    const Slot s = *slot(from, slotNo); const std::string mark = "#moving";
+    if (!copy) {
+      eachMapping(root(), [&](Mapping& m) { if (m.strip == from && m.slot == slotNo) m.strip = mark; });
+      if (slotNo < 0) a->instrument = {}; else { auto& v = slotNo >= 100 ? a->midiFx : a->audioFx; v.erase(v.begin() + slotNo % 100); shiftSlots(from, slotNo, -1); }
+    }
+    int where = at;
+    if (at < 0) b->instrument = s;
+    else { auto& v = at >= 100 ? b->midiFx : b->audioFx; const int i = std::clamp(at % 100, 0, int(v.size())); where = at / 100 * 100 + i; shiftSlots(to, where, 1); v.insert(v.begin() + i, s); }
+    eachMapping(root(), [&](Mapping& m) { if (m.strip == mark) { m.strip = to; m.slot = where; m.raw.clear(); } });
+  });
+}
+void Session::setParam(const std::string& uid, int i, int param, float v) {
+  if (!slot(uid, i)) return;
+  if (auto p = engine.processor(uid, i)) p->setParam(param, v);
+  edit(tr("Change %1").arg(q(slot(uid, i)->name)), [&] { slot(uid, i)->params[param] = v; }, QString("param:%1:%2:%3").arg(q(uid)).arg(i).arg(param));
+  Mapping m; m.kind = Mapping::Plugin; m.strip = uid; m.slot = i; m.paramId = param; emit touched(m);
+}
+void Session::setGain(const std::string& uid, float g) {
+  engine.setStripGain(uid, g);
+  edit(tr("Change level"), [&] { if (auto* s = findStrip(root(), uid)) s->gain = g; }, "gain:" + q(uid));
+  Mapping m; m.strip = uid; emit touched(m);
+}
+void Session::setPan(const std::string& uid, float v) {
+  engine.setStripPan(uid, v);
+  edit(tr("Change pan"), [&] { if (auto* s = findStrip(root(), uid)) s->pan = v; }, "pan:" + q(uid));
+  Mapping m; m.strip = uid; m.param = StripParam::Pan; emit touched(m);
+}
+void Session::setMaster(float g) { for (auto& s : root().strips) if (s->type == StripType::Master) return setGain(s->uid, g); }
+float Session::master() { for (auto& s : root().strips) if (s->type == StripType::Master) return s->gain; return 1; }
+
+QString Session::mappingName(const Mapping& m) {
+  if (m.kind == Mapping::DoAction && m.action == Action::None && m.paramId > 0) return tr("Unknown action %1").arg(m.paramId);
+  if (m.kind == Mapping::DoAction) return m.action == Action::None ? tr("Not mapped") : actionName(m.action);
+  if (m.kind == Mapping::AllStrips) return tr("All strips") + " / " + paramName(m.param);
+  const Strip* s = findStrip(root(), m.strip);
+  if (s && m.kind == Mapping::Plugin && m.paramId == -1) return q(s->name) + " / " + tr("Bypass");
+  if (!s) return m.strip.empty() ? tr("Not mapped") : tr("Missing strip");
+  if (m.kind == Mapping::Strip)
+    return q(s->name) + " / " + paramName(m.param) + (m.param == StripParam::SendLevel ? " " + QString::number(m.index + 1) : m.param == StripParam::MidiCc ? " " + QString::number(m.index) : "");
+  const Slot* sl = slot(m.strip, m.slot);
+  QString param = tr("Parameter %1").arg(m.paramId);
+  if (auto p = engine.processor(m.strip, m.slot)) for (int i = 0; i < p->paramCount(); ++i) if (auto pi = p->paramInfo(i); pi.id == m.paramId) param = QString::fromUtf8(pi.name);
+  return q(s->name) + " / " + (sl ? q(sl->name) : tr("Missing plug-in")) + " / " + param;
+}
+void Session::captureStates() {
+  std::function<void(Node&)> walk = [&](Node& n) {
+    for (auto& s : n.strips) {
+      std::vector<int> ids{-1};
+      for (int i = 0; i < int(s->audioFx.size()); ++i) ids.push_back(i);
+      for (int i = 0; i < int(s->midiFx.size()); ++i) ids.push_back(100 + i);
+      for (int i : ids) {
+        Slot* sl = slot(s->uid, i);
+        if (!sl || sl->id.rfind("vst3:", 0) != 0) continue;
+        auto p = std::dynamic_pointer_cast<tram::Vst3Processor>(engine.processor(s->uid, i));
+        if (!p || !p->ownsState()) continue;
+        if (const size_t need = p->saveState(nullptr, 0)) { Bytes b(need); b.resize(p->saveState(b.data(), b.size())); if (!b.empty()) sl->state = std::move(b); }
+      }
+    }
+    for (auto& c : n.children) walk(*c);
+  };
+  walk(root());
+}
+
+// ---------------------------------------------------------------- device
+bool Session::openAudio(QString* error) {
+  QSettings s; sonora::AudioDeviceConfig c;
+  c.inputId = s.value("audio/input").toString().toStdString(); c.outputId = s.value("audio/output").toString().toStdString();
+  c.sampleRate = s.value("audio/rate", 48000).toInt(); c.bufferSize = s.value("audio/buffer", 128).toInt();
+  c.inChannels = s.value("audio/inputs", 2).toInt(); c.outChannels = s.value("audio/outputs", 2).toInt();
+  std::string err;
+  const bool ok = engine.openAudio(headless() ? "null" : "rtaudio", c, &err);
+  if (!ok && error) *error = err.empty() ? tr("The audio device could not be opened.") : q(err);
+  return ok;
+}
+void Session::openMidi() {
+  if (headless()) return;
+  midi_ = sonora::DriverRegistry::createMidi("rtmidi");
+  if (!midi_) return;
+  midi_->setInputCallback([this](const std::string& id, const uint8_t* d, size_t n, int64_t) {
+    if (!n || d[0] == 0xf0 || d[0] < 0x80) return;
+    engine.midi({id.rfind("in:", 0) == 0 ? id.substr(3) : id, d[0], n > 1 ? d[1] : uint8_t(0), n > 2 ? d[2] : uint8_t(0)});
+  });
+  auto refresh = [this] {
+    QStringList in, out; const auto off = QSettings().value("midi/disabled").toStringList();
+    for (auto& p : midi_->listPorts()) {
+      const QString name = q(p.name);
+      if (name.contains("OpenStage")) continue;
+      if (p.isInput) { in << name; if (off.contains(name)) midi_->closePort(p.id); else midi_->openInput(p.id); }
+      if (p.isOutput) { out << name; midi_->openOutput(p.id); }
+    }
+    for (auto& gone : inputs_) if (!in.contains(gone)) midi_->closePort("in:" + gone.toStdString());
+    inputs_ = in; outputs_ = out;
+  };
+  refresh();
+  connect(&ports_, &QTimer::timeout, this, refresh);   // devices plugged in later
+  ports_.start(4000);
+}
+QStringList Session::midiInputs() const { return inputs_; }
+QStringList Session::midiOutputs() const { return outputs_; }
+void Session::loadSettings() {
+  QSettings s; auto& e = engine.settings();
+  e.onPatch = OnPatch(s.value("live/onPatch", int(OnPatch::Keep)).toInt()); e.hwMove = HwMove(s.value("live/hwMove", int(HwMove::Jump)).toInt());
+  e.silencePreviousSec = s.value("live/silence", 8.0).toDouble(); e.tuningCents = s.value("live/tuning", 0.0).toDouble();
+  e.countIn = s.value("record/countIn", false).toBool(); e.recordBits = s.value("record/bits", 24).toInt();
+  e.recordDir = s.value("record/dir", QStandardPaths::writableLocation(QStandardPaths::MusicLocation) + "/OpenStage").toString().toStdString();
+}
+void Session::storeSettings() {
+  QSettings s; auto& e = engine.settings();
+  s.setValue("live/onPatch", int(e.onPatch)); s.setValue("live/hwMove", int(e.hwMove)); s.setValue("live/silence", e.silencePreviousSec); s.setValue("live/tuning", e.tuningCents);
+  s.setValue("record/countIn", e.countIn); s.setValue("record/bits", e.recordBits); s.setValue("record/dir", q(e.recordDir));
+}
+
+// ---------------------------------------------------------------- names
+#define T(s) QCoreApplication::translate("osg::ui::Names", s)
+QString actionName(Action a) {
+  switch (a) {
+    case Action::CurrentProgram: return T("Program number"); case Action::NextPatch: return T("Next patch"); case Action::PrevPatch: return T("Previous patch");
+    case Action::Plus10: return T("Ten patches on"); case Action::Minus10: return T("Ten patches back"); case Action::NextSet: return T("Next set"); case Action::PrevSet: return T("Previous set");
+    case Action::PatchName: return T("Patch name"); case Action::SetName: return T("Set name"); case Action::ConcertName: return T("Concert name");
+    case Action::Tuner: return T("Tuner"); case Action::MasterTuning: return T("Master tuning"); case Action::MasterMute: return T("Master mute"); case Action::TapTempo: return T("Tap tempo");
+    case Action::Metronome: return T("Metronome"); case Action::BeatClock: return T("Beat clock"); case Action::BeatCount: return T("Beat count"); case Action::MidiDisplay: return T("Last MIDI message");
+    case Action::Panic: return T("Panic"); case Action::CpuLoad: return T("Processor load"); case Action::Record: return T("Record"); case Action::PlayStop: return T("Play or stop");
+    case Action::Play: return T("Play"); case Action::Stop: return T("Stop"); case Action::Continue: return T("Continue"); case Action::ComparePatch: return T("Compare with saved patch");
+    case Action::CurrentTime: return T("Time of day"); case Action::SmartTab: return T("Smart control page"); case Action::LinkPeers: return T("Link: peers"); case Action::LinkQuantum: return T("Link: quantum");
+    case Action::OctaveUp: return T("All strips octave up"); case Action::OctaveDown: return T("All strips octave down"); case Action::ShowPlugin: return T("Show plug-in window");
+    case Action::ImagePage: return T("Image page"); case Action::Tempo: return T("Tempo"); default: return T("None");
+  }
+}
+QString paramName(StripParam p) {
+  switch (p) { case StripParam::Volume: return T("Volume"); case StripParam::Pan: return T("Pan"); case StripParam::Mute: return T("Mute"); case StripParam::Solo: return T("Solo");
+    case StripParam::Expression: return T("Expression"); case StripParam::SendLevel: return T("Send"); default: return T("MIDI controller"); }
+}
+QString controlTypeName(ControlType t) {
+  switch (t) {
+    case ControlType::MidiActivity: return T("MIDI activity"); case ControlType::Knob: return T("Knob"); case ControlType::DirectionalKnob: return T("Centre knob"); case ControlType::FaderV: return T("Fader, upright");
+    case ControlType::FaderH: return T("Fader, flat"); case ControlType::Button: return T("Button"); case ControlType::DrumPad: return T("Drum pad"); case ControlType::MeterV: return T("Meter, upright");
+    case ControlType::MeterH: return T("Meter, flat"); case ControlType::Vu: return T("Needle meter"); case ControlType::ParamText: return T("Parameter text"); case ControlType::Drawbar: return T("Drawbar");
+    case ControlType::Progress: return T("Progress"); case ControlType::Waveform: return T("Waveform"); case ControlType::Selector: return T("Selector"); case ControlType::Text: return T("Text");
+    case ControlType::Background: return T("Background"); case ControlType::Smart: return T("Smart control"); case ControlType::Keyboard: return T("Keyboard"); case ControlType::ModWheel: return T("Modulation wheel");
+    case ControlType::PitchWheel: return T("Pitch wheel"); case ControlType::Sustain: return T("Sustain pedal"); case ControlType::FootPedal: return T("Foot pedal"); case ControlType::FootSwitch: return T("Foot switch");
+    default: return {};
+  }
+}
+#undef T
+
+}  // namespace osg::ui

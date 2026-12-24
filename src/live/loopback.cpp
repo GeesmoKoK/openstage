@@ -1,0 +1,129 @@
+// osg.loopback: records its input into a loop and plays it, with layers on top. The loop lives in two buffers cut into chunks:
+// a new layer copies each chunk it touches to the other buffer, so undo and redo only flip which copy is heard.
+#include "../../engine/dsp/src/base.h"
+#include "processors.h"
+
+namespace osg {
+namespace {
+using namespace sonora;
+
+class Loopback : public dsp::Base, public LoopbackApi {
+ public:
+  enum { REC, PLAY, MODE, REV, UNDO, CLEAR, BARS, SYNC, FADE, SPEED, LEVEL, MONITOR, FEEDBACK, FROM };
+  static constexpr int kMaxSec = 180, kC = 1024, kXf = 256;
+  Loopback() {
+    add("Record", "", 0, 1, 0, true, 2); add("Play", "", 0, 1, 0, true, 2);
+    add("Mode", "", 0, 1, 0, true, 2);                               // overdub, replace
+    add("Reverse", "", 0, 1, 0, true, 2); add("Undo", "", 0, 1, 0, true, 2);  // 1 = without the last layer
+    add("Clear", "", 0, 1, 0, true, 2);
+    add("Length", "bars", 0, 64, 0, true, 65);                       // 0 = until Record is pressed again
+    add("Sync", "", 0, 1, 1, true, 2);                               // actions fall on bar lines while the transport runs
+    add("Fade Out", "s", 0, 20, 0); add("Speed", "%", 25, 200, 100); add("Loop Level", "dB", -60, 6, 0);
+    add("Monitor", "", 0, 1, 1, true, 2); add("Feedback", "%", 0, 100, 100);  // of the older layers on each pass
+    add("Play From", "", 0, 1, 0, true, 2);                          // start, where it stopped
+  }
+  void onPrepare() override {
+    const size_t n = (size_t)(kMaxSec * sr_ / kC + 2);
+    if (n != nc_) { nc_ = n; for (auto& b : buf_) b.reset((float*)std::calloc(n * kC * 2, sizeof(float))); which_.assign(n, 0); dirty_.assign(n, 0); len_ = 0; st_ = Empty; }
+  }
+  void reset() override {}  // a loop outlives patch changes; Clear empties it
+  void setParam(int id, float v) override {
+    const float old = getParam(id); Base::setParam(id, v);
+    if (id == REC && v != old) rec_ = v >= 0.5f ? 1 : 2;
+    if (id == PLAY && v != old) play_ = v >= 0.5f ? 1 : 2;
+    if (id == UNDO && v != old) flip_ = true;
+    if (id == CLEAR && v >= 0.5f && old < 0.5f) clear_ = true;
+  }
+  State state() const override { return st_; }
+  double position() const override { return shownPos_ / sr_; }
+  double length() const override { return (double)len_ / sr_; }
+
+  void process(AudioBuf& a, const AudioBuf*, const MidiBuf&, MidiBuf&, const TransportInfo& t) override {
+    dsp::DenormGuard dg;
+    const int N = a.nframes; if (a.nch < 1 || !buf_[0] || !buf_[1]) return;
+    if (clear_.exchange(false)) { st_ = Empty; len_ = 0; pos_ = 0; gain_ = 0; pend_ = 0; tail_ = 0; std::fill(which_.begin(), which_.end(), 0); std::fill(dirty_.begin(), dirty_.end(), 0); quiet(REC); quiet(PLAY); quiet(UNDO); }
+    if (int c = rec_.exchange(0)) pend_ = c == 1 ? pRec : (st_ == Armed ? 0 : pRecEnd), st_ = c == 1 && st_ == Empty ? Armed : c == 2 && st_ == Armed ? Empty : st_.load();
+    if (int c = play_.exchange(0)) pend_ = c == 1 ? pPlay : pStop;
+    if (flip_.exchange(false)) for (size_t c = 0; c < nc_; ++c) which_[c] ^= dirty_[c], flipXf_ = kXf;
+    const double spb = sr_ * 60 / std::max(1.0, t.bpm), bar = t.tsNum * 4.0 / std::max(1, t.tsDen);
+    int64_t due = !pend_ ? -1 : 0;
+    if (pend_ && pb(SYNC) && t.playing) due = std::llround((std::ceil(t.ppq / bar - 1e-6) * bar - t.ppq) * spb);
+    const int64_t want = pi(BARS) ? std::min<int64_t>(std::llround(pi(BARS) * bar * spb), maxLen()) : maxLen();
+    const float lev = dsp::dB2lin(p(LEVEL)), up = 1.f / 192, down = 1.f / std::max(192.f, p(FADE) * (float)sr_), fb = p(FEEDBACK) * 0.01f;
+    const bool mon = pb(MONITOR), rev = pb(REV), rep = pi(MODE) == 1; const double sp = p(SPEED) * 0.01; const bool unity = std::fabs(sp - 1) < 1e-4;
+    float *L = a.ch[0], *R = a.nch > 1 ? a.ch[1] : a.ch[0];
+    for (int i = 0; i < N; ++i) {
+      if (due == i) { command(); due = -1; }
+      const float in[2] = {L[i], R[i]}; float o[2] = {};
+      if (st_ == Recording) {
+        put(len_, in); shownPos_ = (double)++len_;
+        if (len_ >= want) close(pi(BARS) > 0 && pb(REC));
+      } else if (len_ > 0 && (st_ == Playing || st_ == Overdubbing)) {
+        const int64_t k = std::min((int64_t)pos_, len_ - 1);
+        if (unity) get(k, o);
+        else { float x[2], y[2]; get(k, x); get(k + 1 < len_ ? k + 1 : 0, y); const float w = (float)(pos_ - (double)k); for (int c = 0; c < 2; ++c) o[c] = x[c] + (y[c] - x[c]) * w; }
+        if (flipXf_ > 0) {  // undo and redo fade over
+          const float w = (float)flipXf_-- / kXf; const size_t c = (size_t)(k / kC); const float* q = buf_[which_[c] ^ dirty_[c]].get() + k * 2;
+          o[0] += (q[0] - o[0]) * w; o[1] += (q[1] - o[1]) * w;
+        }
+        if (tail_ > 0) {  // the input goes on for a moment, so that the end runs into the start
+          const float w = (float)tail_-- / kXf; float x[2]; get(k, x);
+          for (int c = 0; c < 2; ++c) { o[c] = x[c] * (1 - w); x[c] += (in[c] - x[c]) * w; if (!mon) o[c] = x[c]; }
+          put(k, x);
+        }
+        const float tgt = st_ == Overdubbing && unity ? 1.f : 0.f; wet_ += std::clamp(tgt - wet_, -up, up);
+        if (wet_ > 0) {
+          touch(k); float x[2]; get(k, x);
+          const float hold = 1 - wet_ * (1 - (rep ? 0.f : fb));
+          for (int c = 0; c < 2; ++c) x[c] = x[c] * hold + in[c] * wet_;
+          put(k, x);
+        }
+        pos_ += rev ? -sp : sp;
+        if (pos_ >= (double)len_) pos_ -= (double)len_; else if (pos_ < 0) pos_ += (double)len_;
+        gain_ = stopping_ ? std::max(0.f, gain_ - down) : std::min(1.f, gain_ + up);
+        if (stopping_ && gain_ <= 0) { stopping_ = false; st_ = Stopped; wet_ = 0; quiet(PLAY); quiet(REC); }
+        shownPos_ = pos_;
+      }
+      L[i] = (mon ? in[0] : 0) + o[0] * lev * gain_; if (a.nch > 1) R[i] = (mon ? in[1] : 0) + o[1] * lev * gain_;
+    }
+  }
+
+ private:
+  enum { pRec = 1, pRecEnd, pPlay, pStop };
+  int64_t maxLen() const { return (int64_t)(nc_ - 1) * kC; }
+  void quiet(int id) { Base::setParam(id, 0); }
+  void command() {
+    const int c = pend_; pend_ = 0;
+    if (c == pRec) {
+      if (len_ == 0) { st_ = Recording; return; }
+      std::fill(dirty_.begin(), dirty_.end(), 0); quiet(UNDO);     // a new layer; the one before can no longer be undone
+      if (st_ == Stopped) start();
+      st_ = Overdubbing;
+    } else if (c == pRecEnd) { if (st_ == Recording) close(false); else if (st_ == Overdubbing) st_ = Playing; }
+    else if (c == pPlay) { if (st_ == Recording) close(false); else if (len_ && st_ == Stopped) { start(); st_ = Playing; } stopping_ = false; }
+    else if (c == pStop) { if (st_ == Recording) close(false); if (st_ == Playing || st_ == Overdubbing) stopping_ = true; }
+  }
+  void start() { if (!pi(FROM)) pos_ = pb(REV) && len_ ? (double)(len_ - 1) : 0; gain_ = 0; stopping_ = false; }
+  void close(bool overdub) {  // the first layer is complete
+    if (len_ < 2 * kXf) { len_ = 0; st_ = Empty; return; }
+    pos_ = pb(REV) ? (double)(len_ - 1) : 0; gain_ = 1; wet_ = 0; tail_ = pb(REV) ? 0 : kXf; stopping_ = false;
+    st_ = overdub ? Overdubbing : Playing; Base::setParam(PLAY, 1); if (!overdub) quiet(REC);
+    std::fill(dirty_.begin(), dirty_.end(), 0);
+  }
+  float* cell(int64_t k) { const size_t c = (size_t)(k / kC); return buf_[which_[c]].get() + k * 2; }
+  void get(int64_t k, float o[2]) { const float* s = cell(k); o[0] = s[0]; o[1] = s[1]; }
+  void put(int64_t k, const float v[2]) { float* s = cell(k); s[0] = v[0]; s[1] = v[1]; }
+  void touch(int64_t k) {
+    const size_t c = (size_t)(k / kC); if (dirty_[c]) return;
+    const float* s = buf_[which_[c]].get() + c * kC * 2; which_[c] ^= 1; dirty_[c] = 1;
+    std::copy(s, s + kC * 2, buf_[which_[c]].get() + c * kC * 2);
+  }
+  struct Free { void operator()(float* p) const { std::free(p); } };
+  std::unique_ptr<float, Free> buf_[2]; std::vector<uint8_t> which_, dirty_; size_t nc_ = 0;
+  std::atomic<int> rec_{0}, play_{0}; std::atomic<bool> flip_{false}, clear_{false};
+  std::atomic<State> st_{Empty}; std::atomic<int64_t> len_{0}; std::atomic<double> shownPos_{0};
+  double pos_ = 0; int pend_ = 0, tail_ = 0, flipXf_ = 0; float gain_ = 0, wet_ = 0; bool stopping_ = false;
+};
+}  // namespace
+std::unique_ptr<sonora::Processor> makeLoopback() { return std::make_unique<Loopback>(); }
+}  // namespace osg

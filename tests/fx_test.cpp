@@ -1,0 +1,133 @@
+// The osg.* processors on their own: timing in samples, levels, pitch.
+#include <QCoreApplication>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <thread>
+#include "audio_file.h"
+#include "live/live_engine.h"
+#include "live/processors.h"
+#include "sonora/dsp_api.h"
+#include "sonora/processor_registry.h"
+using namespace osg;
+static int fails = 0;
+#define CHECK(x, ...) do { if (!(x)) { ++fails; std::printf("%s:%d: %s   ", __FILE__, __LINE__, #x); std::printf(__VA_ARGS__); std::puts(""); } } while (0)
+constexpr double SR = 48000;
+struct Hit { long at; int st, a, b; };
+
+struct Rig {
+  std::unique_ptr<sonora::Processor> p; std::vector<Hit> in, out; std::vector<float> o[2], x; long t = 0; double ppq = 0, bpm = 120; bool playing = false; int block = 256;
+  explicit Rig(const char* id) : p(sonora::ProcessorRegistry::create(id)) { if (auto* f = dynamic_cast<OfflineAware*>(p.get())) f->setOffline(true); p->prepare(SR, 512); }
+  void set(const char* name, float v) { for (int i = 0; i < p->paramCount(); ++i) if (auto q = p->paramInfo(i); std::string(q.name) == name) { p->setParam(q.id, v); return; } CHECK(false, "no parameter %s", name); }
+  float get(const char* name) { for (int i = 0; i < p->paramCount(); ++i) if (auto q = p->paramInfo(i); std::string(q.name) == name) return p->getParam(q.id); return -999; }
+  void on(int n, int v = 100, double sec = 0) { in.push_back({t + std::lround(sec * SR), 0x90, n, v}); }
+  void off(int n, double sec = 0) { in.push_back({t + std::lround(sec * SR), 0x80, n, 0}); }
+  void run(double sec) {
+    for (long end = t + std::lround(sec * SR); t < end;) {
+      const int n = (int)std::min<long>(block, end - t); sonora::MidiEvent a[256], b[1024]; sonora::MidiBuf mi{a, 0, 256}, mo{b, 0, 1024};
+      std::stable_sort(in.begin(), in.end(), [](auto& p, auto& q) { return p.at < q.at; });
+      while (!in.empty() && in[0].at < t + n) { sonora::midiPush(mi, {(uint32_t)(in[0].at - t), (uint8_t)in[0].st, (uint8_t)in[0].a, (uint8_t)in[0].b, nullptr, 0}); in.erase(in.begin()); }
+      const size_t k = o[0].size(); sonora::AudioBuf buf{}; buf.nch = 2; buf.nframes = n; for (int c = 0; c < 2; ++c) { o[c].resize(k + (size_t)n); for (int i = 0; i < n; ++i) o[c][k + (size_t)i] = (size_t)i + k < x.size() ? x[k + (size_t)i] : 0; buf.ch[c] = &o[c][k]; }
+      p->process(buf, nullptr, mi, mo, {bpm, 4, 4, ppq, (double)t, playing, false, false});
+      for (int i = 0; i < mo.n; ++i) { CHECK((int)b[i].frame < n && (!i || b[i].frame >= b[i - 1].frame), "order"); out.push_back({t + (long)b[i].frame, b[i].status, b[i].d1, b[i].d2}); }
+      t += n; ppq += n * bpm / 60 / SR;
+    }
+  }
+  void play(bool on) { playing = on; if (on) ppq = 0; }
+  std::vector<Hit> ons() const { std::vector<Hit> v; for (auto& h : out) if ((h.st & 0xF0) == 0x90 && h.b) v.push_back(h); return v; }
+  std::vector<int> notes() const { std::vector<int> v; for (auto& h : ons()) v.push_back(h.a); return v; }
+  bool balanced() const { std::map<int, int> n; for (auto& h : out) if ((h.st & 0xF0) == 0x90 && h.b) ++n[h.a]; else if ((h.st & 0xF0) == 0x80) --n[h.a]; for (auto& [k, v] : n) if (v) return false; return true; }
+  double amp(double f, double from, double to) const { double re = 0, im = 0, w = 0; const long a = (long)(from * SR), b = (long)(to * SR); for (long i = a; i < b && i < (long)o[0].size(); ++i) { const double h = 0.5 - 0.5 * std::cos(2 * M_PI * (i - a) / (b - a)); re += o[0][(size_t)i] * h * std::cos(2 * M_PI * f * i / SR); im += o[0][(size_t)i] * h * std::sin(2 * M_PI * f * i / SR); w += h; } return 2 * std::sqrt(re * re + im * im) / w; }
+  float step(double from = 0) const { float s = 0; for (size_t i = (size_t)(from * SR) + 1; i < o[0].size(); ++i) s = std::max(s, std::fabs(o[0][i] - o[0][i - 1])); return s; }
+  void clear() { o[0].clear(); o[1].clear(); x.clear(); out.clear(); }
+};
+using V = std::vector<int>;
+
+static void midiFx() {
+  { Rig r("osg.arp"); r.set("Rate", 4); r.on(64); r.on(60, 80); r.on(67); r.run(1.1); auto h = r.ons(); CHECK((r.notes() == V{64, 60, 64, 67, 60}) || (r.notes() == V{60, 64, 67, 60, 64}), "up");
+    for (size_t i = 0; i < h.size(); ++i) CHECK(std::labs(h[i].at - (long)(i * 12000)) <= 1, "step %zu at %ld", i, h[i].at); CHECK(h[0].b == 80 || h[0].b == 100, "velocity"); r.off(60); r.off(64); r.off(67); r.run(1); CHECK(r.balanced(), "every note ends"); const size_t n = r.ons().size(); r.run(1); CHECK(r.ons().size() == n, "stops"); }
+  { Rig r("osg.arp"); r.set("Rate", 5); r.set("Order", 2); r.set("Octaves", 2); r.set("Swing", 100); r.set("Latch", 1); r.on(60); r.on(64); r.off(60, 0.01); r.off(64, 0.01); r.run(0.99); CHECK((r.notes() == V{60, 64, 72, 76, 72, 64, 60, 64}), "up/down in two octaves, latched"); auto h = r.ons(); CHECK(h.size() > 2 && std::labs(h[1].at - 9000) <= 1 && std::labs(h[2].at - 12000) <= 1, "swing %ld", h.size() > 1 ? h[1].at : 0);
+    r.on(50); r.run(0.3); CHECK(r.notes().back() == 50 || r.notes().back() == 62, "new key replaces the latched ones"); }
+  { Rig r("osg.arp"); r.set("Rate", 4); r.set("Start On", 1); r.set("Step 2", 0); r.set("Steps", 2); r.run(0.1); r.on(60); r.run(1.3); auto h = r.ons(); CHECK(h.size() == 3 && h[0].at == 12000 && h[1].at == 36000, "grid and rests: %zu %ld", h.size(), h.empty() ? 0 : h[0].at); }
+  { Rig r("osg.chord"); r.on(60); r.run(0.01); CHECK((r.notes() == V{60, 64, 67}), "triad"); r.set("Note 2", 3); r.off(60); r.run(0.01); CHECK(r.balanced(), "changed while held"); r.set("Mode", 1); dynamic_cast<ChordApi&>(*r.p).setChord(50, {0, 12, -5}); r.out.clear(); r.on(50); r.on(51); r.off(50); r.off(51); r.run(0.01); auto n = r.notes(); std::sort(n.begin(), n.end()); CHECK((n == V{45, 50, 51, 62}) && r.balanced(), "per key");
+    std::vector<uint8_t> st(r.p->saveState(nullptr, 0)); r.p->saveState(st.data(), st.size()); Rig q("osg.chord"); q.p->loadState(st.data(), st.size()); CHECK((dynamic_cast<ChordApi&>(*q.p).chord(50) == V{0, 12, -5}), "saved"); }
+  { Rig r("osg.transpose"); r.set("Transpose", 1); r.set("Scale", 1); for (int n : {60, 62, 64}) { r.on(n); r.on(n); r.off(n); r.off(n); } r.run(0.01); CHECK((r.notes() == V{60, 60, 62, 62, 65, 65}) && r.balanced(), "into C major"); }
+  { Rig r("osg.velocity"); r.set("Scale", 50); r.set("Add", 10); r.on(60, 100); r.off(60); r.run(0.01); CHECK(r.ons()[0].b == 60, "%d", r.ons()[0].b); r.set("Mode", 2); r.set("Range Low", 90); r.set("Range High", 90); r.on(60, 3); r.run(0.01); CHECK(r.ons()[1].b == 90, "fixed"); r.set("Mode", 0); r.set("Threshold", 60); r.set("Ratio", 4); r.off(60); r.on(60, 100); r.run(0.01); CHECK(r.ons()[2].b == 70, "compress"); }
+  { Rig r("osg.noterepeat"); r.set("Rate", 4); r.set("Repeats", 2); r.set("Velocity Ramp", 50); r.set("Transpose", 12); r.on(60, 100, 0.001); r.off(60, 0.1); r.run(2); auto h = r.ons(); CHECK(h.size() == 3 && h[1].at == 12048 && h[2].at == 24048 && h[1].b == 50 && h[2].b == 25 && h[2].a == 84 && r.balanced(), "%zu %ld %ld %d %d %d", h.size(), h[1].at, h[2].at, h[1].b, h[2].b, h[2].a); }
+  { Rig r("osg.random"); r.set("Seed", 5); r.set("Amount", 50); for (int i = 0; i < 40; ++i) { r.on(60, 64, i * 0.01); r.off(60, i * 0.01 + 0.005); } r.run(1); int lo = 127, hi = 0; for (auto& h : r.ons()) lo = std::min(lo, h.b), hi = std::max(hi, h.b); CHECK(lo < 30 && hi > 95 && r.ons().size() == 40, "%d..%d", lo, hi); r.set("Event", 1); for (int i = 0; i < 40; ++i) { r.on(60, 64, i * 0.01); r.off(60, i * 0.01 + 0.005); } r.run(1); CHECK(r.balanced(), "random notes end"); }
+  { Rig r("osg.modifier"); r.set("Output", -1); r.in.push_back({0, 0xB0, 1, 127}); r.in.push_back({1, 0xB0, 2, 5}); r.run(0.01); CHECK(r.out.size() == 2 && r.out[0].st == 0xE0 && r.out[0].b == 127 && r.out[1].a == 2, "modulation to bend"); }
+}
+
+static void script() {
+  Rig r("osg.script"); auto& s = dynamic_cast<ScriptApi&>(*r.p); auto load = [&](const char* js) { s.setScript(js); for (int i = 0; i < 300 && s.compiling(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5)); };
+  r.on(60); r.off(60, 0.001); r.run(0.01); CHECK(r.out.size() == 2 && r.out[0].at == 0, "empty script lets MIDI through"); r.clear();
+  load(R"(var NeedsTimingInfo = true;
+    var PluginParameters = [{name:'Interval', type:'lin', minValue:-12, maxValue:12, numberOfSteps:24, defaultValue:7}, {name:'Kind', type:'menu', valueStrings:['a','b','c'], defaultValue:1}];
+    function HandleMIDI(event) {
+      if (event instanceof Note) { event.send(); event.pitch += GetParameter('Interval'); event.sendAfterMilliseconds(100); }
+      else if (event instanceof ControlChange && event.number == 1) { var p = new PitchBend; p.value = event.value * 64; p.send(); }
+      else event.send();
+    }
+    function ParameterChanged(i, v) { Trace('param ' + i + ' ' + v); }
+    var done = false;
+    function ProcessMIDI() { var t = GetTimingInfo(); if (t.playing && !done) { done = true; var n = new NoteOn; n.pitch = MIDI.noteNumber('C4'); n.velocity = 50; n.sendAtBeat(2); n = new NoteOff(n); n.sendAfterBeats(2); } })");
+  CHECK(s.error().empty(), "%s", s.error().c_str()); CHECK(r.p->paramCount() == 3 && r.get("Interval") == 7 && r.get("Kind") == 1 && std::string(r.p->paramInfo(1).name) == "Interval", "parameters"); CHECK(s.takeLog() == "param 0 7\nparam 1 1\n", "log");
+  r.t = 0; r.on(60, 90, 0.05); r.off(60, 0.06); r.in.push_back({4000, 0xB0, 1, 127}); r.run(0.5); auto h = r.ons(); const long lat = h.empty() ? 0 : h[0].at - 2400;
+  CHECK(h.size() == 2 && lat > 0 && lat <= 960 && h[1].a == 67 && std::labs(h[1].at - h[0].at - 4800) <= 1 && r.balanced(), "constant delay %ld, %zu", lat, h.size()); bool bend = false; for (auto& e : r.out) bend |= e.st == 0xE0 && e.b == 127; CHECK(bend, "bend");
+  r.set("Interval", 5); r.clear(); r.play(true); const long t0 = r.t; r.run(1.2); h = r.ons(); CHECK(h.size() == 1 && h[0].a == 72 && std::labs(h[0].at - t0 - 24000 - lat) <= 2 && r.balanced(), "at beat 2: %ld", h.empty() ? 0 : h[0].at - t0); CHECK(s.takeLog() == "param 0 5\n", "told once");
+  load("function HandleMIDI(e) {\n  nothere();\n}"); r.clear(); r.on(60); r.run(0.05); CHECK(s.error().find("Line 2") != std::string::npos, "%s", s.error().c_str()); r.on(62); r.run(0.05); CHECK(!r.out.empty() && r.out.back().a == 62, "a broken script lets MIDI through");
+  load("function HandleMIDI(e) { while (true) {} }"); CHECK(s.error().empty(), "new start"); r.on(60); const auto w = std::chrono::steady_clock::now(); r.run(0.02); CHECK(!s.error().empty() && std::chrono::steady_clock::now() - w < std::chrono::seconds(1), "endless loop stopped: %s", s.error().c_str());
+  load("while (true) {}"); CHECK(!s.error().empty(), "also while loading"); load("syntax error here"); CHECK(!s.error().empty(), "syntax");
+}
+
+static std::string wav(const std::filesystem::path& dir, const char* name, int rate, double sec, double f, bool cues) {
+  const std::string path = (dir / name).string(); sonora::WriterSpec s; s.sampleRate = rate; s.bits = 32; s.floatPcm = true; auto w = sonora::createAudioWriter(path, s); std::vector<float> d((size_t)(rate * sec) * 2);
+  // twice the frequency in the second half
+  double ph = 0; for (size_t i = 0; i < d.size() / 2; ++i) { d[2 * i] = d[2 * i + 1] = 0.25f * (float)std::sin(ph); ph += 2 * M_PI * f * (i < d.size() / 4 ? 1 : 2) / rate; } w->write(d.data(), d.size() / 2); w->close();
+  if (cues) { std::fstream o(path, std::ios::in | std::ios::out | std::ios::binary | std::ios::ate); auto u = [&](uint32_t v) { o.write((char*)&v, 4); }; const uint32_t a = (uint32_t)(rate * sec / 2);
+    o.write("cue ", 4); u(4 + 48); u(2); for (uint32_t id : {1u, 2u}) { u(id); u(0); o.write("data", 4); u(0); u(0); u(id == 1 ? 0 : a); } o.write("LIST", 4); u(4 + 8 + 4 + 8); o.write("adtl", 4); o.write("labl", 4); u(4 + 7); u(2); o.write("Chorus\0\0", 8); const uint32_t n = (uint32_t)o.tellp() - 8; o.seekp(4); u(n); }
+  return path;
+}
+static void playback(const std::filesystem::path& dir) {
+  const auto f48 = wav(dir, "a.wav", 48000, 4, 500, true), f44 = wav(dir, "b.wav", 44100, 4, 500, false), big = wav(dir, "c.wav", 48000, 60, 500, false);
+  auto make = [&](const std::string& f) { auto r = std::make_unique<Rig>("osg.playback"); CHECK(dynamic_cast<sonora::dsp::SampleLoadable&>(*r->p).loadFile(f), "load"); r->set("Sync", 0); r->run(0.01); r->clear(); return r; };
+  { auto r = make(f48); auto& a = dynamic_cast<PlaybackApi&>(*r->p); auto m = a.markers(); CHECK(m.size() == 2 && m[1].first == "Chorus" && m[1].second == 2 && a.length() == 4, "markers %zu", m.size());
+    r->set("Play", 1); r->run(1); double e = 0; for (int i = 200; i < 48000; ++i) e = std::max(e, std::fabs(r->o[0][(size_t)i] - 0.25 * std::sin(2 * M_PI * 500 * i / SR))); CHECK(e < 1e-4, "sample for sample: %g", e); CHECK(a.isPlaying() && std::fabs(a.position() - 1) < 0.01, "position %f", a.position());
+    r->set("Next Marker", 1); r->run(1); CHECK(r->amp(1000, 1.1, 1.9) > 0.24 && r->step() < 2 * M_PI * 1500 / SR * 0.25, "jump without a click: %f %f", r->amp(1000, 1.1, 1.9), r->step()); r->run(1.2); CHECK(!a.isPlaying() && r->get("Play") == 0, "ends"); }
+  { auto r = make(f44); r->set("Play", 1); r->run(1); CHECK(std::fabs(r->amp(500, 0.2, 0.9) - 0.25) < 0.002, "44.1 kHz in tune: %f", r->amp(500, 0.2, 0.9)); double e = 0; for (int i = 5000; i < 40000; ++i) e = std::max(e, std::fabs(r->o[0][(size_t)i] - 0.25 * std::sin(2 * M_PI * 500 * i / SR))); CHECK(e < 2e-3, "clean: %g", e); }
+  { auto r = make(f48); r->set("Keep Pitch", 0); r->set("Speed", 150); r->set("Play", 1); r->run(1); CHECK(r->amp(750, 0.2, 0.9) > 0.245, "varispeed %f", r->amp(750, 0.2, 0.9)); }
+  { auto r = make(f48); r->set("Transpose", 12); r->set("Play", 1); r->run(1.5); auto& a = dynamic_cast<PlaybackApi&>(*r->p); CHECK(r->amp(1000, 0.3, 1.3) > 0.2 && r->amp(500, 0.3, 1.3) < 0.01, "octave up %f", r->amp(1000, 0.3, 1.3)); CHECK(std::fabs(a.position() - 1.5) < 0.02, "same tempo %f", a.position()); }
+  { auto r = make(f48); r->set("Speed", 50); r->set("Play", 1); r->run(1.5); auto& a = dynamic_cast<PlaybackApi&>(*r->p); CHECK(r->amp(500, 0.3, 1.3) > 0.2 && std::fabs(a.position() - 0.75) < 0.02, "half speed, same pitch %f %f", r->amp(500, 0.3, 1.3), a.position()); }
+  { auto r = make(f48); r->set("Cycle", 1); r->set("Cycle Start", 0.5f); r->set("Cycle End", 1); r->set("Play", 1); r->run(3); auto& a = dynamic_cast<PlaybackApi&>(*r->p); CHECK(r->amp(500, 2, 2.9) > 0.24 && a.position() < 1 && a.position() >= 0.5 && r->step() < 2 * M_PI * 500 / SR * 0.25 * 1.1, "cycle %f %f", a.position(), r->step());
+    r->set("Fade Out", 0.5f); r->clear(); r->set("Play", 0); r->run(1); CHECK(r->amp(500, 0.2, 0.3) > 0.1 && r->amp(500, 0.2, 0.3) < 0.15 && r->amp(500, 0.6, 0.9) < 1e-5, "fade out %f", r->amp(500, 0.2, 0.3)); }
+  { auto r = make(f48); r->set("Sync", 1); r->set("Snap", 2); r->run(0.3); CHECK(r->step() == 0, "waits for the transport"); r->play(true); r->clear(); r->run(0.5); CHECK(r->amp(500, 0.1, 0.4) > 0.24, "starts with it"); r->playing = false; r->run(2); r->clear(); r->run(0.1); CHECK(r->step() == 0, "stops at the bar");
+    r->set("Sync", 0); r->ppq = 1; r->clear(); r->set("Play", 1); r->run(2); size_t i = 0; while (i < r->o[0].size() && r->o[0][i] == 0) ++i; CHECK(std::labs((long)i - 72000) <= 2, "on the bar line: %zu", i); }
+  { auto r = make(big); auto& a = dynamic_cast<PlaybackApi&>(*r->p); a.locate(45); r->set("Play", 1); r->run(2); CHECK(r->amp(1000, 0.3, 1.9) > 0.24, "streams from far inside: %f", r->amp(1000, 0.3, 1.9)); }
+  { auto a = make(f48), b = make(f48); a->set("Group", 3); b->set("Group", 3); a->run(0.01); b->run(0.01); a->set("Play", 1); a->run(0.2); b->run(0.2); CHECK(b->amp(500, 0.05, 0.2) > 0.2, "group starts together"); }
+}
+
+static void loopback() {
+  auto tone = [](Rig& r, double f, double sec) { r.x.assign(r.o[0].size(), 0); for (long i = 0; i < (long)(sec * SR); ++i) r.x.push_back(0.2f * (float)std::sin(2 * M_PI * f * i / SR)); };
+  Rig r("osg.loopback"); auto& a = dynamic_cast<LoopbackApi&>(*r.p); r.bpm = 120; r.play(true); r.set("Length", 1); tone(r, 500, 2.4); r.run(0.4); r.set("Record", 1); r.run(1.0); CHECK(a.state() == LoopbackApi::Armed, "waits for the bar");
+  r.run(1); CHECK(a.state() == LoopbackApi::Recording, "records"); r.set("Mode", 0); r.x.clear(); r.run(1.4); r.set("Record", 0); r.run(1.6); CHECK(a.state() == LoopbackApi::Playing && std::fabs(a.length() - 2) < 1e-6, "one bar: %f s, state %d", a.length(), (int)a.state());
+  // recorded 2.0..4.0 of the song: tone for 0.4 s, then silence
+  r.clear(); r.run(2); double tones = 0; for (double t = 0; t < 2; t += 0.1) tones += r.amp(500, t, t + 0.1) > 0.15; CHECK(tones >= 3 && tones <= 4, "plays what came in: %f", tones);
+  Rig q("osg.loopback"); auto& b = dynamic_cast<LoopbackApi&>(*q.p); q.set("Monitor", 0); tone(q, 500, 1); q.set("Record", 1); q.run(1); q.set("Record", 0); q.run(0.5); CHECK(b.state() == LoopbackApi::Playing && std::fabs(b.length() - 1) < 0.01, "free length %f", b.length()); q.clear(); q.run(3); CHECK(q.amp(500, 0.1, 2.9) > 0.19 && q.step() < 2 * M_PI * 500 / SR * 0.2 * 1.2, "loops without a click %f %f", q.amp(500, 0.1, 2.9), q.step());
+  q.clear(); tone(q, 1000, 1); q.set("Record", 1); q.run(1); q.set("Record", 0); q.x.clear(); q.run(0.1); q.clear(); q.run(2); CHECK(q.amp(500, 0.1, 1.9) > 0.18 && q.amp(1000, 0.1, 1.9) > 0.17, "overdub %f", q.amp(1000, 0.1, 1.9));
+  q.set("Undo", 1); q.run(0.1); q.clear(); q.run(1); CHECK(q.amp(1000, 0, 1) < 0.002 && q.amp(500, 0, 1) > 0.19, "undo %f", q.amp(1000, 0, 1)); q.set("Undo", 0); q.run(0.1); q.clear(); q.run(1); CHECK(q.amp(1000, 0, 1) > 0.17, "redo");
+  q.set("Speed", 50); q.run(0.1); q.clear(); q.run(1); CHECK(q.amp(250, 0, 1) > 0.18, "half speed"); q.set("Speed", 100); q.set("Reverse", 1); q.run(0.1); q.clear(); q.run(1); CHECK(q.amp(500, 0, 1) > 0.18, "backwards");
+  q.set("Mode", 1); q.clear(); tone(q, 700, 1.2); q.set("Record", 1); q.run(1.2); q.set("Record", 0); q.x.clear(); q.run(0.1); q.clear(); q.run(1); CHECK(q.amp(700, 0, 1) > 0.18 && q.amp(500, 0, 1) < 0.01, "replace %f %f", q.amp(700, 0, 1), q.amp(500, 0, 1));
+  q.set("Fade Out", 0.5f); q.set("Play", 0); q.run(0.7); CHECK(b.state() == LoopbackApi::Stopped, "stopped"); q.set("Clear", 1); q.run(0.01); CHECK(b.state() == LoopbackApi::Empty && b.length() == 0, "clear");
+}
+
+int main(int argc, char** argv) {
+  QCoreApplication app(argc, argv); LiveEngine keepsTheRegistry; const auto dir = std::filesystem::temp_directory_path() / ("openstage-fx-" + newUid()); std::filesystem::create_directories(dir);
+  int n = 0; for (auto& d : sonora::ProcessorRegistry::list()) n += d.id.rfind("osg.", 0) == 0; CHECK(n == 10, "%d processors", n);
+  midiFx(); script(); playback(dir); loopback();
+  std::filesystem::remove_all(dir); std::puts(fails ? "fx FAILED" : "fx ok"); return fails != 0;
+}

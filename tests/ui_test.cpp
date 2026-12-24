@@ -1,0 +1,95 @@
+// The program window, driven offscreen through its real widgets. "ui_test" runs every group at once; "ui_test <group>" runs one.
+#include <QApplication>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMessageBox>
+#include <QMouseEvent>
+#include <QProcess>
+#include <QTabWidget>
+#include <QTemporaryDir>
+#include <QTreeWidget>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include "ui/controls.h"
+#include "ui/inspector.h"
+#include "ui/library.h"
+#include "ui/main_window.h"
+#include "ui/mapping.h"
+#include "ui/palette.h"
+#include "ui/patch_list.h"
+#include "ui/shortcuts.h"
+#include "ui/strips.h"
+#include "ui/windows.h"
+#include "ui/workspace.h"
+#include "sonora/processor_registry.h"
+using namespace osg; using namespace osg::ui;
+static int fails = 0;
+#define CHECK(x) do { if (!(x)) { ++fails; std::printf("%s:%d: %s\n", __FILE__, __LINE__, #x); } } while (0)
+
+static void wait(int ms = 40) { QElapsedTimer t; t.start(); do QApplication::processEvents(QEventLoop::AllEvents, 5); while (t.elapsed() < ms); }
+template <class F> static bool until(F f, int ms = 4000) { QElapsedTimer t; t.start(); while (!f()) { if (t.elapsed() > ms) return false; wait(10); } return true; }
+static void mouse(QWidget* w, QEvent::Type t, QPointF p, Qt::KeyboardModifiers m = {}) { QMouseEvent e(t, p, w->mapToGlobal(p), t == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton, t == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, m); QApplication::sendEvent(w, &e); }
+static void drag(QWidget* w, QPointF a, QPointF b, Qt::KeyboardModifiers m = {}) { mouse(w, QEvent::MouseButtonPress, a, m); for (int i = 1; i <= 8; ++i) mouse(w, QEvent::MouseMove, a + (b - a) * i / 8., m); mouse(w, QEvent::MouseButtonRelease, b); }
+static void key(QWidget* w, int k) { QKeyEvent a(QEvent::KeyPress, k, {}); QApplication::sendEvent(w, &a); }
+static void midi(Session& s, int st, int a, int b) { MidiIn m; m.port = "Test keys"; m.status = uint8_t(st); m.d1 = uint8_t(a); m.d2 = uint8_t(b); s.engine.midi(m); }
+
+struct Rig {
+  Session s; MainWindow w{s};
+  explicit Rig(const char* t = "Keyboard Rig", bool audio = false) { if (audio) { QString e; CHECK(s.openAudio(&e)); } s.create(t); w.resize(1440, 900); w.show(); wait(60); }
+  QStringList names() { QStringList l; for (auto* n : patches(s.root(), true)) l << q(n->name); return l; }
+  QString uid(const char* name) { for (auto* n : patches(s.root(), true)) if (n->name == name) return q(n->uid); return {}; }
+  ScreenControl* ctl(ControlType t) { for (auto& c : s.layout().controls) if (c.type == t) return &c; return nullptr; }
+  void act(const char* id) { w.action(id)->trigger(); wait(); }
+  template <class T> T* dialog() { for (auto* x : QApplication::topLevelWidgets()) if (auto* d = qobject_cast<T*>(x); d && d->isVisible()) return d; return nullptr; }
+};
+
+static void patchList() {
+  Rig r; auto& l = *r.w.patches; const auto first = r.names(); CHECK(first.size() == 8);
+  r.act("newPatch"); CHECK(r.names().size() == 9 && r.names()[1] == "New Patch" && r.s.engine.currentPatch() == r.s.node().uid);
+  l.tree->currentItem()->setText(0, "Opener"); wait(); CHECK(r.names()[1] == "Opener"); r.act("undo"); r.act("undo"); CHECK(r.names() == first); r.act("redo"); CHECK(r.names().size() == 9); r.act("undo");
+  l.moveTo({r.uid("Front Row Grand"), r.uid("Late Bar Tines")}, r.uid("Slow Harbour"), 1); wait(); CHECK(r.names().mid(0, 4) == (QStringList{first[2], first[3], first[0], first[1]})); r.act("undo");
+  r.act("setFromSelection"); CHECK(r.s.node().kind == Node::Set && r.s.root().children.size() == 2); r.act("duplicate"); CHECK(r.s.root().children.size() == 3); r.act("copy"); r.act("paste"); CHECK(r.s.root().children.size() == 4); r.act("delete"); CHECK(r.s.root().children.size() == 3);
+  l.sortPrograms(); wait(); CHECK(patches(r.s.root(), true)[4]->program == 4); r.s.selectNode(std::string(patches(r.s.root())[0]->uid)); r.act("nextPatch"); CHECK(r.s.node().uid == patches(r.s.root())[1]->uid);
+}
+static void stage() {
+  Rig r("Keyboard Rig", true); auto* st = r.w.stage; r.act("modePerform"); CHECK(!r.w.patches->isVisible() && st->isVisible()); const auto kid = r.ctl(ControlType::Keyboard)->uid; const QRectF k = st->screenRect(q(kid)); const QPointF p(k.center().x(), k.bottom() - 8);
+  mouse(st, QEvent::MouseButtonPress, p); CHECK(until([&] { return !r.s.engine.heldNotes(kid).empty(); })); float pk[2] = {}; CHECK(until([&] { r.s.engine.masterMeter(pk); return pk[0] > .001f; })); mouse(st, QEvent::MouseButtonRelease, p); CHECK(until([&] { return r.s.engine.heldNotes(kid).empty(); }));
+  auto* c = r.ctl(ControlType::Smart); const auto id = c->uid; const auto a = st->screenRect(q(id)).center(); const float was = r.s.engine.controlValue(id); drag(st, a, a + QPointF(0, 60)); wait(80); CHECK(std::fabs(r.s.engine.controlValue(id) - was) > .05f); mouse(st, QEvent::MouseButtonPress, a, Qt::AltModifier); mouse(st, QEvent::MouseButtonRelease, a); wait(80); CHECK(std::fabs(r.s.engine.controlValue(id) - was) < .02f);
+  st->setFocus(); key(st, Qt::Key_Down); wait(); CHECK(patches(r.s.root())[1]->uid == r.s.engine.currentPatch()); r.act("modeEdit"); r.act("modeFull"); key(st, Qt::Key_Escape); wait(); CHECK(r.w.mode() == MainWindow::EditMode);
+}
+static void layoutMode() {
+  Rig r("Bare Stage"); r.act("modeLayout"); auto* st = r.w.stage; const size_t n = r.s.layout().controls.size(); layout::add(r.s, {defaultControl(ControlType::Knob)}, {1300, 500}); wait(); CHECK(r.s.layout().controls.size() == n + 1); const QString id = r.s.controls().value(0); const float x = r.s.control(id)->x;
+  const auto c = st->screenRect(id).center(); drag(st, c, c + QPointF(-60, 30)); wait(); CHECK(r.s.control(id)->x < x - 40); r.act("undo"); CHECK(r.s.control(id)->x == x); r.act("duplicate"); const QString two = r.s.controls().value(0); r.s.selectControls({id, two}); r.act("alignTop"); CHECK(r.s.control(id)->y == r.s.control(two)->y); r.act("group"); CHECK(!r.s.control(id)->group.empty()); r.act("ungroup"); CHECK(r.s.control(id)->group.empty());
+  r.s.selectControls({id}); r.act("learn"); midi(r.s, 0xB2, 21, 64); CHECK(until([&] { return r.s.control(id)->hw.type == Assignment::Cc; })); CHECK(r.s.control(id)->hw.number == 21); r.act("learn"); r.s.selectControls({two}); r.act("delete"); CHECK(!r.s.control(two));
+}
+static void strips() {
+  Rig r("Bare Stage"); r.act("instrumentStrip"); const auto id = r.s.node().strips[0]->uid; auto st = [&]() -> Strip& { return *findStrip(r.s.root(), id); }; auto slot = [&](int i) { return r.w.strips->findChild<SlotButton*>(QString("slot:%1:%2").arg(q(id)).arg(i)); };
+  slot(-1)->choose("sonora.synth", "Synth"); wait(); slot(0)->choose("sonora.delay", "Delay"); wait(); slot(1)->choose("sonora.reverb", "Reverb"); wait(); CHECK(st().audioFx.size() == 2 && r.s.engine.processor(id, -1)); slot(1)->move(-1); wait(); CHECK(st().audioFx[0].id == "sonora.reverb"); slot(0)->bypass(); wait(); CHECK(st().audioFx[0].bypass); slot(1)->clear(); wait(); CHECK(st().audioFx.size() == 1);
+  r.s.edit("foreign", [&] { Slot f; f.id = "foreign"; f.name = "Some Delay"; f.state = {'U', 'C', 'u', 'A', 9}; st().audioFx.push_back(f); }); wait(); CHECK(!r.w.openPlugin(q(id), 1)); slot(1)->choose("sonora.delay", "Delay"); wait(); CHECK(st().audioFx[1].id == "sonora.delay" && st().audioFx[1].state.size() == 5);
+  int seen = 0; for (auto& i : sonora::ProcessorRegistry::list()) { if (i.id.rfind("sonora.", 0) && i.id.rfind("osg.", 0)) continue; const int b = isMidiFx(i.category) ? 100 : 0; r.s.edit("put", [&] { auto& v = b ? st().midiFx : st().audioFx; v.resize(1); v[0] = {}; v[0].id = i.id; v[0].name = i.id; }); wait(5); if (auto* w = r.w.openPlugin(q(id), b)) { w->grab(); ++seen; w->close(); wait(5); } else { ++fails; std::printf("no window: %s\n", i.id.c_str()); } } CHECK(seen > 30);
+}
+static void inspectors() {
+  Rig r; auto& in = *r.w.inspector; auto each = [&] { for (int i = 0; i < in.tabs->count(); ++i) { in.tabs->setCurrentIndex(i); wait(5); } }; each(); r.s.selectNode(std::string(r.s.root().uid)); wait(); each(); r.s.selectNode(r.uid("Bass and Tines").toStdString()); wait(); each(); r.s.selectStrip(std::string(r.s.node().strips[0]->uid)); wait(); each();
+  r.s.selectControls({q(r.ctl(ControlType::Smart)->uid)}); wait(); each(); Mapping a; a.kind = Mapping::DoAction; a.action = Action::NextPatch; in.mapping->assign(a); wait(); const auto& v = r.s.node().mappings[r.ctl(ControlType::Smart)->uid]; CHECK(std::any_of(v.begin(), v.end(), [](auto& x) { return x.action == Action::NextPatch; }));
+  r.act("modeLayout"); for (int t = 0; t < int(ControlType::Count); ++t) { layout::add(r.s, {defaultControl(ControlType(t))}, {400, 400}); wait(10); } r.w.grab();
+}
+static void files() {
+  QTemporaryDir d; Rig r; QString e; const QString f = d.filePath("Show.concert"); r.act("newPatch"); CHECK(r.s.dirty()); CHECK(r.s.save(f, &e)); CHECK(!r.s.dirty()); const auto names = r.names(); r.act("newPatch"); r.s.autosave(); { Session after; const auto rec = after.recoverable(); CHECK(rec && rec->original == f); if (rec) CHECK(after.recover(&e) && patches(after.root(), true).size() == size_t(names.size()) + 1); after.discardRecovery(); }
+  CHECK(r.w.openConcert(f)); CHECK(r.names() == names); CHECK(!r.w.openConcert(d.filePath("none.concert"))); wait(); if (auto* m = r.dialog<QMessageBox>()) m->close(); for (auto& t : templateNames()) { Session x, y; x.create(t); CHECK(x.save(d.filePath(t + ".concert"), &e) && y.open(d.filePath(t + ".concert"), &e)); CHECK(y.root().layout.controls.size() == x.root().layout.controls.size()); }
+  for (size_t i = 0; i < factorySounds().size(); ++i) { const auto n = makeSound(int(i)); for (auto& s : n->strips) for (auto* v : {&s->audioFx, &s->midiFx}) for (auto& x : *v) CHECK(sonora::ProcessorRegistry::create(x.id)); } CHECK(factorySounds().size() >= 40);
+}
+static void windows() {
+  Rig r; r.act("midiMonitor"); auto* mm = r.dialog<MidiMonitor>(); CHECK(mm); if (mm) { midi(r.s, 0x90, 60, 100); midi(r.s, 0x80, 60, 0); CHECK(until([&] { return mm->rows() >= 2; })); mm->close(); } r.act("tuner"); CHECK(r.s.engine.tunerOn()); r.act("tuner"); CHECK(!r.s.engine.tunerOn()); r.act("settings"); auto* s = r.dialog<SettingsDialog>(); CHECK(s && s->tabs->count() == 6); if (s) s->close();
+  std::map<QString, QString> used; for (auto* a : r.w.shortcuts->actions()) for (auto& k : a->shortcuts()) { auto& o = used[k.toString()]; if (!o.isEmpty()) { ++fails; std::printf("same key: %s %s\n", qPrintable(o), qPrintable(a->objectName())); } o = a->objectName(); } auto* np = r.w.action("newPatch"); CHECK(r.w.shortcuts->assign(np, QKeySequence("Ctrl+J")) && np->shortcut() == QKeySequence("Ctrl+J"));
+}
+int main(int argc, char** argv) {
+  static const std::vector<std::pair<const char*, void (*)()>> groups{{"patches", patchList}, {"stage", stage}, {"layout", layoutMode}, {"strips", strips}, {"inspectors", inspectors}, {"files", files}, {"windows", windows}};
+  qputenv("QT_QPA_PLATFORM", "offscreen"); QTemporaryDir home; for (auto [k, v] : {std::pair{"XDG_CONFIG_HOME", "/c"}, {"XDG_DATA_HOME", "/d"}}) { QDir().mkpath(home.path() + v); qputenv(k, (home.path() + v).toUtf8()); }
+  QApplication app(argc, argv); app.setOrganizationName("OpenStage"); app.setApplicationName("OpenStage"); QSettings::setDefaultFormat(QSettings::IniFormat); app.setQuitOnLastWindowClosed(false);
+  if (argc < 2) { std::vector<std::unique_ptr<QProcess>> ps; for (auto& g : groups) { ps.push_back(std::make_unique<QProcess>()); ps.back()->setProcessChannelMode(QProcess::ForwardedChannels); ps.back()->start(app.applicationFilePath(), {g.first}); }
+    for (size_t i = 0; i < ps.size(); ++i) { const bool ok = ps[i]->waitForFinished(60000) && ps[i]->exitStatus() == QProcess::NormalExit && !ps[i]->exitCode(); if (!ok) { ++fails; ps[i]->kill(); ps[i]->waitForFinished(2000); } std::printf("%-11s %s\n", groups[i].first, ok ? "ok" : "FAILED"); } return fails != 0; }
+  applyLook(app); for (auto& g : groups) if (!std::strcmp(argv[1], g.first)) { g.second(); return fails != 0; } std::puts("no such group"); return 2;
+}
