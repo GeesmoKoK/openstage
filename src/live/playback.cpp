@@ -287,9 +287,12 @@ class Playback : public Base, public dsp::SampleLoadable, public PlaybackApi, pu
     f.chunk[i].store(d, std::memory_order_release);
   }
   void grace() const { const uint32_t s = seq_.load(); while ((s & 1) && seq_.load() == s) std::this_thread::sleep_for(std::chrono::microseconds(200)); }  // until the block that may still read has ended
-  void wait(const File& f, int64_t c) const { if (c < (int64_t)f.n) while (!f.chunk[(size_t)c].load(std::memory_order_acquire) && !quit_) { want_.store(c); std::this_thread::yield(); } }
+  void wait(const File& f, int64_t c) const { if (c < (int64_t)f.n) while (!f.chunk[(size_t)c].load(std::memory_order_acquire) && !quit_ && cur_.load() == &f) { want_.store(c); std::this_thread::yield(); } }
   void work() {
     std::vector<char> keep;
+    // Memory taken from the audio thread, with the block that may still read it. Never wait for that block here:
+    // offline it may itself be waiting for this thread to load something.
+    std::vector<std::pair<std::unique_ptr<float[]>, uint32_t>> old;
     while (!quit_) {
       bool did = false;
       {
@@ -305,7 +308,8 @@ class Playback : public Base, public dsp::SampleLoadable, public PlaybackApi, pu
         size_t first = f.n, cur = (size_t)(shown_.load() / kChunk);
         for (size_t k = 0; k < f.n; ++k) { const size_t c = (cur + k) % f.n; if (keep[c] && !f.chunk[c].load()) { first = c; break; } }
         if (first < f.n) { load(f, first); did = true; }
-        else for (size_t c = 0; c < f.n; ++c) if (!keep[c] && f.chunk[c].load()) { float* d = f.chunk[c].exchange(nullptr); grace(); delete[] d; }
+        else for (size_t c = 0; c < f.n; ++c) if (!keep[c] && f.chunk[c].load()) { std::unique_ptr<float[]> d(f.chunk[c].exchange(nullptr)); old.emplace_back(std::move(d), seq_.load()); }
+        std::erase_if(old, [&](auto& o) { return !(o.second & 1) || seq_.load() != o.second; });
       }
       if (!did) std::this_thread::sleep_for(std::chrono::milliseconds(offline_ ? 1 : 15));
     }
