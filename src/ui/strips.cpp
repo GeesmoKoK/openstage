@@ -1,4 +1,5 @@
 #include "strips.h"
+#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QContextMenuEvent>
@@ -210,13 +211,18 @@ QWidget* StripsView::makeColumn(Node&, Strip& st) {
   Live l; l.uid = id; auto* mid = new QHBoxLayout; mid->setSpacing(4);
   auto* fig = iconButton(st.icon.empty() ? QString(st.type == StripType::Audio ? "voice" : st.type == StripType::Instrument ? "keys" : "speaker") : q(st.icon), tr("Figure of the strip"), [this, id](QString n) { s_.edit(tr("Change figure"), [&] { if (auto* x = findStrip(s_.root(), id)) x->icon = n.toStdString(); }); }, c); fig->setFixedSize(32, 28);
   l.pan = new ValueControl(ValueControl::Centre, tr("Pan"), .5f, c); l.pan->setFixedSize(36, 36); mid->addWidget(fig); mid->addWidget(l.pan); if (master) l.pan->hide(); v->addLayout(mid);
-  l.db = new QLabel; l.db->setAlignment(Qt::AlignCenter); auto f = l.db->font(); f.setPixelSize(11); l.db->setFont(f); v->addWidget(l.db);
+  l.db = new QLabel; l.db->setAlignment(Qt::AlignCenter); auto f = l.db->font(); f.setPixelSize(11); l.db->setFont(f); auto* row2 = new QHBoxLayout; row2->setSpacing(2); row2->addWidget(l.db);
+  l.top = new QToolButton; l.top->setObjectName("topLevel"); l.top->setAutoRaise(true); l.top->setFont(f); l.top->setAccessibleName(tr("Highest level")); l.top->setWhatsThis(tr("The highest level that the strip has reached. Click to start again.")); row2->addWidget(l.top); v->addLayout(row2);
+  l.top->setText(dbText(tops_[id])); connect(l.top, &QToolButton::clicked, this, [this, id, b = l.top] { tops_[id] = 0; b->setText(dbText(0)); });
   auto* fr = new QHBoxLayout; fr->setSpacing(4); l.fader = new ValueControl(ValueControl::FaderV, tr("Volume"), gainToPos(1)); l.fader->setMinimumHeight(110); l.fader->setFixedWidth(44); l.meter = new Meter; fr->addStretch(); fr->addWidget(l.fader); fr->addWidget(l.meter); fr->addStretch(); v->addLayout(fr, long_ ? 1 : 0);
   auto* ms = new QHBoxLayout; ms->setSpacing(4); l.mute = letter("M", tr("Mute"), theme::mute, c); l.solo = letter("S", tr("Solo"), theme::solo, c); ms->addWidget(l.mute); ms->addWidget(l.solo); if (master || st.type == StripType::Output) l.solo->hide(); v->addLayout(ms);
   l.name = new NameTag(s_, st, c); v->addWidget(l.name);
   connect(l.fader, &ValueControl::moved, this, [this, id](float x) { s_.setGain(id, posToGain(x)); }); connect(l.pan, &ValueControl::moved, this, [this, id](float x) { s_.setPan(id, x * 2 - 1); });
   auto flip = [this, id](bool Strip::*m, StripParam p, const QString& t) { return [=, this](bool on) { s_.edit(t, [&] { if (auto* x = findStrip(s_.root(), id)) x->*m = on; }, "flip:" + t + q(id)); Mapping k; k.strip = id; k.param = p; s_.touch(k); }; };
-  connect(l.mute, &QToolButton::clicked, this, flip(&Strip::mute, StripParam::Mute, tr("Mute"))); connect(l.solo, &QToolButton::clicked, this, flip(&Strip::solo, StripParam::Solo, tr("Solo")));
+  connect(l.mute, &QToolButton::clicked, this, flip(&Strip::mute, StripParam::Mute, tr("Mute"))); connect(l.solo, &QToolButton::clicked, this, [this, id, plain = flip(&Strip::solo, StripParam::Solo, tr("Solo"))](bool on) {
+    if (!(QApplication::keyboardModifiers() & Qt::AltModifier)) return plain(on);
+    s_.edit(tr("Solo only this strip"), [&] { std::function<void(Node&)> walk = [&](Node& n) { for (auto& x : n.strips) x->solo = x->uid == id; for (auto& k : n.children) walk(*k); }; walk(s_.root()); });
+  });
   live_.push_back(l); return c;
 }
 void StripsView::rebuild() {
@@ -235,7 +241,7 @@ void StripsView::rebuild() {
 void StripsView::refresh() {
   for (auto& l : live_) if (auto* s = findStrip(s_.root(), l.uid)) { l.fader->show01(gainToPos(s->gain)); l.pan->show01((s->pan + 1) / 2); l.db->setText(dbText(s->gain)); l.mute->setChecked(s->mute); l.solo->setChecked(s->solo); l.name->setText(q(s->name)); l.name->update(); }
 }
-void StripsView::meters() { if (!isVisible()) return; for (auto& l : live_) { float p[2] = {}; const auto* s = findStrip(s_.root(), l.uid); if (s && s->type == StripType::Master) s_.engine.masterMeter(p); else s_.engine.stripMeter(l.uid, p); l.meter->set(p[0], p[1]); } }
+void StripsView::meters() { if (!isVisible()) return; for (auto& l : live_) { float p[2] = {}; const auto* s = findStrip(s_.root(), l.uid); if (s && s->type == StripType::Master) s_.engine.masterMeter(p); else s_.engine.stripMeter(l.uid, p); l.meter->set(p[0], p[1]); if (const float t = std::max(p[0], p[1]); t > tops_[l.uid]) { tops_[l.uid] = t; l.top->setText(dbText(t)); } } }
 
 void StripsView::addStrips(StripType t, int count, bool alias) {
   std::string first, shared; if (alias && s_.strip() && s_.strip()->type == StripType::Instrument) shared = s_.strip()->aliasOf.empty() ? s_.strip()->uid : s_.strip()->aliasOf;

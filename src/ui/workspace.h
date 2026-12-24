@@ -60,7 +60,7 @@ inline constexpr const char* kMime = "application/x-openstage-controls";
 void add(Session&, std::vector<ScreenControl>, QPointF centre);
 void align(Session&, const QString& how);              // al ac ar at am ab dh dv
 void group(Session&); void ungroup(Session&);
-void duplicate(Session&); void remove(Session&);
+void duplicate(Session& s, float shift = 30); void remove(Session&);
 void lift(Session&); void stamp(Session&); bool canStamp();   // settings without place and name
 void aspect(Session&, float width, float height);
 bool importFile(Session&, const QString& path, QString* error);

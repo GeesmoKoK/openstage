@@ -10,6 +10,7 @@
 #include "look.h"
 
 namespace osg::ui {
+static QStringList roots(Session&, const QStringList&);
 using namespace theme;
 static constexpr int kUid = Qt::UserRole, kColor = Qt::UserRole + 1, kSkip = Qt::UserRole + 2, kLive = Qt::UserRole + 3;
 static std::vector<std::unique_ptr<Node>> clip;
@@ -29,9 +30,10 @@ class Row : public QStyledItemDelegate {
 
 void PatchTree::dropEvent(QDropEvent* e) {
   auto* t = itemAt(e->position().toPoint()); QStringList ids; for (auto* i : selectedItems()) ids << i->data(0, kUid).toString();
+  const bool copy = e->modifiers() & Qt::AltModifier;
   e->setDropAction(Qt::IgnoreAction); e->accept();   // the model moves, the tree is rebuilt from it
   if (ids.isEmpty()) return;
-  const auto pos = dropIndicatorPosition(); emit moved(ids, t ? t->data(0, kUid).toString() : QString(), !t || pos == OnItem || pos == OnViewport ? 0 : pos == AboveItem ? -1 : 1);
+  const auto pos = dropIndicatorPosition(); emit moved(ids, t ? t->data(0, kUid).toString() : QString(), !t || pos == OnItem || pos == OnViewport ? 0 : pos == AboveItem ? -1 : 1, copy);
 }
 
 PatchList::PatchList(Session& s, QWidget* parent) : QWidget(parent), s_(s) {
@@ -43,7 +45,15 @@ PatchList::PatchList(Session& s, QWidget* parent) : QWidget(parent), s_(s) {
   setWhatsThis(tr("Click plays a patch, double click renames it, drag puts it elsewhere. The second column is the program number."));
   later_.setSingleShot(true); connect(&later_, &QTimer::timeout, this, &PatchList::rebuild); connect(&s, &Session::changed, this, [this] { later_.start(0); }); connect(&s, &Session::tweaked, this, &PatchList::refresh); connect(&s, &Session::liveChanged, this, &PatchList::refresh);
   connect(&s, &Session::selectionChanged, this, [this] { if (filling_ || later_.isActive()) return; const auto id = q(s_.node().uid); if (selected().contains(id)) return; filling_ = true; tree->clearSelection(); if (auto* i = item(id)) { tree->setCurrentItem(i); tree->scrollToItem(i); } filling_ = false; });
-  connect(np, &QToolButton::clicked, this, &PatchList::addPatch); connect(ns, &QToolButton::clicked, this, &PatchList::addSet); connect(tree, &PatchTree::moved, this, &PatchList::moveTo);
+  connect(np, &QToolButton::clicked, this, &PatchList::addPatch); connect(ns, &QToolButton::clicked, this, &PatchList::addSet); tree->number = [this](const QString& k) { return typeNumber(k); };
+  connect(tree, &PatchTree::moved, this, [this](const QStringList& ids, const QString& target, int where, bool copied) {
+    if (!copied) return moveTo(ids, target, where);
+    const auto r = roots(s_, ids); if (r.isEmpty()) return;
+    s_.captureStates(); std::vector<std::unique_ptr<Node>> v; for (auto& i : r) v.push_back(cloneNode(*pathTo(s_.root(), i.toStdString()).back(), true));
+    std::string anchor = target.isEmpty() ? s_.root().uid : target.toStdString(); auto p = pathTo(s_.root(), anchor);
+    if (where < 0 && p.size() > 1) { auto& c = p[p.size() - 2]->children; for (size_t i = 0; i < c.size(); ++i) if (c[i]->uid == anchor) { anchor = i ? c[i - 1]->uid : p[p.size() - 2]->uid; break; } }
+    s_.selectNode(anchor); insert(std::move(v), tr("Copy"));
+  });
   connect(tree, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem* i) { if (!filling_ && i) { filling_ = true; s_.selectNode(i->data(0, kUid).toString().toStdString()); filling_ = false; } });
   connect(tree, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* i) { if (s_.focus() != Session::OnNode || q(s_.node().uid) != i->data(0, kUid).toString()) { filling_ = true; s_.selectNode(i->data(0, kUid).toString().toStdString()); filling_ = false; } });
   connect(tree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* i, int c) { tree->editItem(i, c); });
@@ -105,6 +115,25 @@ void PatchList::setFromSelection() {
     for (auto& i : ids) n->children.push_back(take(s_, i.toStdString())); if (before) { pos = r.children.size(); for (size_t i = 0; i < r.children.size(); ++i) if (r.children[i].get() == before) pos = i; } r.children.insert(r.children.begin() + std::min(pos, r.children.size()), std::move(n)); });
   s_.selectNode(made);
 }
+void PatchList::combine() {
+  std::vector<Node*> from; for (auto& i : roots(s_, selected())) if (auto* n = pathTo(s_.root(), i.toStdString()).back(); n->kind == Node::Patch) from.push_back(n);
+  if (from.size() < 2) return;
+  s_.captureStates(); auto made = cloneNode(*from[0], true); QStringList names{q(from[0]->name)}; made->hasProgram = false;
+  for (size_t i = 1; i < from.size(); ++i) {
+    auto c = cloneNode(*from[i], true); names << q(from[i]->name);
+    for (auto& s : c->strips) made->strips.push_back(std::move(s));
+    for (auto& [id, m] : c->mappings) { auto& to = made->mappings[id]; to.insert(to.end(), m.begin(), m.end()); }
+  }
+  made->name = names.join(" + ").toStdString(); s_.selectNode(from.back()->uid);
+  std::vector<std::unique_ptr<Node>> v; v.push_back(std::move(made)); insert(std::move(v), tr("Combine patches"));
+}
+bool PatchList::typeNumber(const QString& k) {
+  if (k.size() != 1 || k[0] < '0' || k[0] > '9') return false;
+  if (!typed_.isValid() || typed_.elapsed() > 1200) digits_.clear();
+  typed_.restart(); digits_ = (digits_ + k).right(3); const int n = digits_.toInt();
+  for (auto* p : patches(s_.root())) if (p->hasProgram && p->program + 1 == n) { s_.selectNode(std::string(p->uid)); break; }
+  return true;
+}
 void PatchList::copy() { auto ids = roots(s_, selected()); if (ids.isEmpty()) return; s_.captureStates(); clip.clear(); for (auto& i : ids) clip.push_back(cloneNode(*pathTo(s_.root(), i.toStdString()).back(), false)); }
 void PatchList::paste() { std::vector<std::unique_ptr<Node>> v; for (auto& n : clip) v.push_back(cloneNode(*n, true)); insert(std::move(v), tr("Paste")); }
 void PatchList::duplicate() { auto ids = roots(s_, selected()); std::vector<std::unique_ptr<Node>> v; s_.captureStates(); for (auto& i : ids) { v.push_back(cloneNode(*pathTo(s_.root(), i.toStdString()).back(), true)); v.back()->name += tr(" copy").toStdString(); } insert(std::move(v), tr("Duplicate")); }
@@ -147,7 +176,7 @@ bool PatchList::importFile(const QString& path, QString* error) { std::string er
 bool PatchList::exportFile(const QString& path, QString* error) { s_.captureStates(); std::string err; const bool ok = writePatch(s_.node(), path.toStdString(), &err); if (!ok && error) *error = err.empty() ? tr("The patch could not be written.") : q(err); return ok; }
 void PatchList::fillMenu(QMenu& m) {
   auto act = [&](const QString& t, auto fn) { return m.addAction(t, this, fn); };
-  act(tr("New patch"), [this] { addPatch(); }); act(tr("New set"), [this] { addSet(); }); act(tr("Set from the selection"), [this] { setFromSelection(); }); m.addSeparator();
+  act(tr("New patch"), [this] { addPatch(); }); act(tr("New set"), [this] { addSet(); }); act(tr("Set from the selection"), [this] { setFromSelection(); }); act(tr("Combine into one patch"), [this] { combine(); })->setEnabled(selected().size() > 1); m.addSeparator();
   act(tr("Copy"), [this] { copy(); }); act(tr("Paste"), [this] { paste(); })->setEnabled(!clip.empty()); act(tr("Duplicate"), [this] { duplicate(); }); act(tr("Move to the last place again"), [this] { repeatMove(); })->setEnabled(!lastTarget_.isEmpty()); m.addSeparator();
   act(tr("Rename"), [this] { rename(); }); auto* k = act(tr("Skip in the list"), [this] { setSkip(!s_.node().skip); }); k->setCheckable(true); k->setChecked(s_.node().skip);
   auto* c = m.addMenu(tr("Colour")); const auto names = swatchNames(); for (int i = 0; i < kSwatches; ++i) { QPixmap px(14, 14); px.fill(swatch(i)); c->addAction(px, i ? names[i] : tr("As the set"), this, [this, i] { setColor(i); }); }

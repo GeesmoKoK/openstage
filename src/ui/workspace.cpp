@@ -211,6 +211,7 @@ void Workspace::mousePressEvent(QMouseEvent* e) {
     handle_ = handleAt(start_); ++serial_;
     if (handle_ < 0 && (hit.isEmpty() || add || !s_.controls().contains(hit))) select(hit, add);
     if (handle_ < 0 && hit.isEmpty()) { drag_ = Band; return; }
+    if (handle_ < 0 && (e->modifiers() & Qt::AltModifier)) layout::duplicate(s_, 0);
     drag_ = handle_ >= 0 ? Resize : Move; startRect_ = selectionRect(); startRects_.clear();
     for (auto& id : s_.controls()) if (auto* c = s_.control(id)) startRects_[c->uid] = {c->x, c->y, c->w, c->h};
     return;

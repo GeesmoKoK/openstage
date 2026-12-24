@@ -54,6 +54,19 @@ static void patchList() {
   r.act("setFromSelection"); CHECK(r.s.node().kind == Node::Set && r.s.root().children.size() == 2); r.act("duplicate"); CHECK(r.s.root().children.size() == 3); r.act("copy"); r.act("paste"); CHECK(r.s.root().children.size() == 4); r.act("delete"); CHECK(r.s.root().children.size() == 3);
   l.sortPrograms(); wait(); CHECK(patches(r.s.root(), true)[4]->program == 4); r.s.selectNode(std::string(patches(r.s.root())[0]->uid)); r.act("nextPatch"); CHECK(r.s.node().uid == patches(r.s.root())[1]->uid);
 }
+static void round1() {
+  Rig r; auto& l = *r.w.patches; const auto ps = patches(r.s.root()); const size_t strips = ps[0]->strips.size() + ps[1]->strips.size(), all = ps.size();
+  l.sortPrograms(); wait(); const std::string third = patches(r.s.root())[2]->uid; const int n = patches(r.s.root())[2]->program + 1;
+  for (QChar d : QString::number(n)) CHECK(l.typeNumber(d)); CHECK(r.s.node().uid == third); CHECK(!l.typeNumber("x"));
+  l.tree->clearSelection(); int k = 0; for (QTreeWidgetItemIterator i(l.tree); *i; ++i) if ((*i)->text(0) == "Front Row Grand" || (*i)->text(0) == "Late Bar Tines") { (*i)->setSelected(true); ++k; }
+  CHECK(k == 2); r.act("combine"); CHECK(patches(r.s.root()).size() == all + 1 && r.s.node().strips.size() == strips);
+  r.act("undo"); CHECK(patches(r.s.root()).size() == all);
+  emit l.tree->moved({r.uid("Front Row Grand")}, r.uid("Slow Harbour"), -1, true); wait(); const auto names = r.names(); CHECK(names.count("Front Row Grand") == 2 && names.indexOf("Slow Harbour") == names.lastIndexOf("Front Row Grand") + 1);
+  r.act("modeLayout"); auto* st = r.w.stage; const auto c = *r.ctl(ControlType::Smart); const size_t before = r.s.layout().controls.size();
+  const auto at = st->screenRect(q(c.uid)).center(); drag(st, at, at + QPointF(0, 70), Qt::AltModifier); wait();
+  CHECK(r.s.layout().controls.size() == before + 1); auto* same = r.s.control(q(c.uid)); CHECK(same && same->x == c.x && same->y == c.y);
+  r.act("modeEdit"); CHECK(r.w.strips->findChild<QToolButton*>("topLevel")); CHECK(r.w.action("revert") != nullptr);
+}
 static void stage() {
   Rig r("Keyboard Rig", true); auto* st = r.w.stage; r.act("modePerform"); CHECK(!r.w.patches->isVisible() && st->isVisible()); const auto kid = r.ctl(ControlType::Keyboard)->uid; const QRectF k = st->screenRect(q(kid)); const QPointF p(k.center().x(), k.bottom() - 8);
   mouse(st, QEvent::MouseButtonPress, p); CHECK(until([&] { return !r.s.engine.heldNotes(kid).empty(); })); float pk[2] = {}; CHECK(until([&] { r.s.engine.masterMeter(pk); return pk[0] > .001f; })); mouse(st, QEvent::MouseButtonRelease, p); CHECK(until([&] { return r.s.engine.heldNotes(kid).empty(); }));
@@ -86,7 +99,7 @@ static void windows() {
   std::map<QString, QString> used; for (auto* a : r.w.shortcuts->actions()) for (auto& k : a->shortcuts()) { auto& o = used[k.toString()]; if (!o.isEmpty()) { ++fails; std::printf("same key: %s %s\n", qPrintable(o), qPrintable(a->objectName())); } o = a->objectName(); } auto* np = r.w.action("newPatch"); CHECK(r.w.shortcuts->assign(np, QKeySequence("Ctrl+J")) && np->shortcut() == QKeySequence("Ctrl+J"));
 }
 int main(int argc, char** argv) {
-  static const std::vector<std::pair<const char*, void (*)()>> groups{{"patches", patchList}, {"stage", stage}, {"layout", layoutMode}, {"strips", strips}, {"inspectors", inspectors}, {"files", files}, {"windows", windows}};
+  static const std::vector<std::pair<const char*, void (*)()>> groups{{"patches", patchList}, {"round1", round1}, {"stage", stage}, {"layout", layoutMode}, {"strips", strips}, {"inspectors", inspectors}, {"files", files}, {"windows", windows}};
   qputenv("QT_QPA_PLATFORM", "offscreen"); QTemporaryDir home; for (auto [k, v] : {std::pair{"XDG_CONFIG_HOME", "/c"}, {"XDG_DATA_HOME", "/d"}}) { QDir().mkpath(home.path() + v); qputenv(k, (home.path() + v).toUtf8()); }
   QApplication app(argc, argv); app.setOrganizationName("OpenStage"); app.setApplicationName("OpenStage"); QSettings::setDefaultFormat(QSettings::IniFormat); app.setQuitOnLastWindowClosed(false);
   if (argc < 2) { std::vector<std::unique_ptr<QProcess>> ps; for (auto& g : groups) { ps.push_back(std::make_unique<QProcess>()); ps.back()->setProcessChannelMode(QProcess::ForwardedChannels); ps.back()->start(app.applicationFilePath(), {g.first}); }

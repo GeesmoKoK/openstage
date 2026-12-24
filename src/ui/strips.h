@@ -58,8 +58,8 @@ class StripsView : public QWidget {
   QWidget* makeColumn(Node&, Strip&);
   void refresh(); void meters();
   Session& s_; QScrollArea* area_; bool long_ = false, flow_ = false; QTimer later_; std::string shown_;
-  struct Live { std::string uid; ValueControl *fader, *pan; Meter* meter; QToolButton *mute, *solo; QLabel* db; QAbstractButton* name; };
-  std::vector<Live> live_;
+  struct Live { std::string uid; ValueControl *fader, *pan; Meter* meter; QToolButton *mute, *solo, *top; QLabel* db; QAbstractButton* name; };
+  std::vector<Live> live_; std::map<std::string, float> tops_;
 };
 
 }  // namespace osg::ui

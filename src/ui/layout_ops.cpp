@@ -41,10 +41,10 @@ void align(Session& s, const QString& how) {
 }
 void group(Session& s) { if (picked(s).size() > 1) s.edit(QObject::tr("Group controls"), [&] { const auto g = newUid(); for (auto* c : picked(s)) c->group = g; }); }
 void ungroup(Session& s) { if (!picked(s).empty()) s.edit(QObject::tr("Ungroup controls"), [&] { for (auto* c : picked(s)) c->group.clear(); }); }
-void duplicate(Session& s) {
+void duplicate(Session& s, float shift) {
   std::vector<ScreenControl> v; QRectF r; for (auto* c : picked(s)) { v.push_back(*c); r |= QRectF(c->x, c->y, c->w, c->h); }
   for (auto& c : v) c.hw.type = c.type == ControlType::Keyboard ? c.hw.type : Assignment::None;   // two controls on one knob is never wanted
-  add(s, v, r.center() + QPointF(30, 30));
+  add(s, v, r.center() + QPointF(shift, shift));
 }
 void remove(Session& s) {
   const auto ids = s.controls(); if (ids.isEmpty()) return;
