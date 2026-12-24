@@ -5,7 +5,7 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <array>
-#include <charconv>
+#include <cmath>
 #include <set>
 #include "extra.h"
 #include "internal.h"
@@ -29,8 +29,10 @@ template <size_t N> static std::array<double, N> numbers(const std::string& s) {
   std::array<double, N> v{}; const char *p = s.data(), *e = p + s.size();
   for (double& f : v) {
     while (p < e && *p != '-' && *p != '.' && (*p < '0' || *p > '9')) ++p;
-    auto r = std::from_chars(p, e, f); p = r.ptr == p && p < e ? p + 1 : r.ptr;
-    if (r.ec != std::errc() || !std::isfinite(f)) f = 0;
+    // Not std::from_chars: Apple's library has it for whole numbers only.
+    const char* start = p; while (p < e && ((*p >= '0' && *p <= '9') || *p == '-' || *p == '+' || *p == '.' || *p == 'e' || *p == 'E')) ++p;
+    bool ok = false; f = QByteArray(start, p - start).toDouble(&ok);
+    if (!ok || !std::isfinite(f)) f = 0;
   }
   return v;
 }
