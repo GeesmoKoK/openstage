@@ -145,7 +145,8 @@ class Script : public Processor, public ScriptApi, public OfflineAware {
       for (int i = 0; i < in.n; ++i) { const auto& e = in.ev[i]; if (e.status >= 0x80 && e.status < 0xF0) in_.push({Msg::Event, e.status, e.d1, e.d2, clock_ + e.frame, t.ppq + e.frame * t.bpm / 60 / sr_}); }
       b.kind = Msg::Block; if (in_.push(b)) ++pushed_;
       poke();
-      if (offline_) for (int k = 0; k < 20000 && handled_ != pushed_ && active_; ++k) std::this_thread::sleep_for(std::chrono::microseconds(100));
+      // Offline only. By the clock, and without sleeping: on Windows the shortest sleep can take 15 ms, once per block.
+      if (offline_) for (const auto end = Clock::now() + std::chrono::seconds(2); handled_ != pushed_ && active_ && Clock::now() < end;) std::this_thread::yield();
     }
     for (Out o; nq_ < (int)q_.size() && out_.pop(o);) q_[(size_t)nq_++] = o;
     // earliest first; what is late goes out at once

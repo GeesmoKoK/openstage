@@ -128,6 +128,7 @@ static void loopback() {
 int main(int argc, char** argv) {
   QCoreApplication app(argc, argv); LiveEngine keepsTheRegistry; const auto dir = std::filesystem::temp_directory_path() / ("openstage-fx-" + newUid()); std::filesystem::create_directories(dir);
   int n = 0; for (auto& d : sonora::ProcessorRegistry::list()) n += d.id.rfind("osg.", 0) == 0; CHECK(n == 10, "%d processors", n);
-  midiFx(); script(); playback(dir); loopback();
+  std::setvbuf(stdout, nullptr, _IONBF, 0);   // what was reached stays in the log when the test is stopped
+  std::puts("midi effects"); midiFx(); std::puts("script"); script(); std::puts("playback"); playback(dir); std::puts("loopback"); loopback();
   std::filesystem::remove_all(dir); std::puts(fails ? "fx FAILED" : "fx ok"); return fails != 0;
 }
