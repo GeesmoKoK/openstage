@@ -38,6 +38,7 @@ void MappingBrowser::fill() {
     for (auto p : {StripParam::Volume, StripParam::Pan, StripParam::Mute, StripParam::Solo, StripParam::Expression}) { m.param = p; leaf(b, paramName(p), m); }
     m.param = StripParam::SendLevel; for (size_t i = 0; i < st->sends.size(); ++i) { m.index = int(i); leaf(b, tr("Send %1 to bus %2").arg(i + 1).arg(st->sends[i].bus), m); }
     if (st->type == StripType::Instrument || st->type == StripType::External) { auto* c = branch(b, tr("MIDI controllers"), "keys"); m.param = StripParam::MidiCc; for (int i = 0; i < 128; ++i) { m.index = i; leaf(c, tr("Controller %1").arg(i), m); } }
+    if (st->type == StripType::External) { m.param = StripParam::Program; m.index = 0; leaf(b, paramName(m.param), m); }
     auto plug = [&](const Slot& sl, int index) {
       if (sl.id.empty() || sl.id == "foreign") return;
       auto p = s_.engine.processor(st->uid, index); std::shared_ptr<sonora::Processor> mine; if (!p) mine = p = sonora::ProcessorRegistry::create(sl.id); if (!p) return;
@@ -96,7 +97,7 @@ void MappingPanel::assign(const Mapping& m) {
   const int r = std::max(0, list->currentRow()); const auto id = control_.toStdString();
   s_.edit(tr("Map %1").arg(s_.mappingName(m)), [&] {
     const auto* e = effectiveMappings(s_.nodePath(), id); auto v = e ? *e : std::vector<Mapping>();
-    if (v.empty()) v.push_back(m); else { auto& t = v[std::min<size_t>(r, v.size() - 1)]; t.kind = m.kind; t.strip = m.strip; t.param = m.param; t.index = m.index; t.slot = m.slot; t.paramId = m.paramId; t.action = m.action; t.raw.clear(); t.hasSaved = false; }
+    if (v.empty()) v.push_back(m); else { auto& t = v[std::min<size_t>(r, v.size() - 1)]; t.kind = m.kind; t.strip = m.strip; t.param = m.param; t.index = m.index; t.slot = m.slot; t.paramId = m.paramId; t.action = m.action; t.step = 0; t.raw.clear(); t.hasSaved = false; }
     s_.node().mappings[id] = v;
   });
 }
@@ -113,7 +114,17 @@ void MappingPanel::fillForm() {
   auto percent = [&](const QString& name, float val, auto set) { auto* w = new QDoubleSpinBox; w->setRange(0, 100); w->setDecimals(1); w->setSuffix(" %"); w->setValue(val * 100); w->setAccessibleName(name); w->setObjectName("map:" + name); w->setFixedWidth(90); connect(w, &QDoubleSpinBox::valueChanged, this, [=, this](double x) { change(name, [=](Mapping& k) { set(k, float(x / 100)); }, true); }); return w; };
   auto tick = [&](const QString& name, bool val, auto set) { auto* w = new QCheckBox(name); w->setChecked(val); w->setObjectName("map:" + name); connect(w, &QCheckBox::toggled, this, [=, this](bool x) { change(name, [=](Mapping& k) { set(k, x); }); }); return w; };
   auto* head = new QLabel(s_.mappingName(m)); head->setProperty("role", "head"); head->setWordWrap(true); l->addRow(head);
-  auto* range = new QWidget; auto* rl = new QHBoxLayout(range); rl->setContentsMargins(0, 0, 0, 0); rl->addWidget(percent(tr("Lowest value"), m.min, [](Mapping& k, float x) { k.min = x; })); rl->addWidget(new QLabel(tr("to"))); rl->addWidget(percent(tr("Highest value"), m.max, [](Mapping& k, float x) { k.max = x; })); l->addRow(tr("Range"), range);
+  const bool program = m.kind == Mapping::Strip && m.param == StripParam::Program;   // written as programs, not as a part of the range
+  auto edge = [&](const QString& name, float val, std::function<void(Mapping&, float)> set) -> QWidget* {
+    if (!program) return percent(name, val, set);
+    const int base = counting().programs; auto* w = new QSpinBox; w->setRange(base, base + 127); w->setValue(int(std::lround(val * 127)) + base); w->setAccessibleName(name); w->setObjectName("map:" + name); w->setFixedWidth(90); connect(w, &QSpinBox::valueChanged, this, [=, this](int x) { change(name, [=](Mapping& k) { set(k, float(x - base) / 127); }, true); }); return w; };
+  auto* range = new QWidget; auto* rl = new QHBoxLayout(range); rl->setContentsMargins(0, 0, 0, 0); rl->addWidget(edge(tr("Lowest value"), m.min, [](Mapping& k, float x) { k.min = x; })); rl->addWidget(new QLabel(tr("to"))); rl->addWidget(edge(tr("Highest value"), m.max, [](Mapping& k, float x) { k.max = x; })); l->addRow(tr("Range"), range);
+  if (m.kind != Mapping::DoAction || m.action == Action::Tempo || m.action == Action::MasterTuning) {
+    auto* box = new QWidget; auto* bl = new QHBoxLayout(box); bl->setContentsMargins(0, 0, 0, 0); auto* w = new QComboBox; w->addItems({tr("Sets the value"), tr("One step up"), tr("One step down"), tr("One step up, then from the start")}); w->setCurrentIndex(m.step); w->setObjectName("map:step"); w->setAccessibleName(tr("Each press")); w->setMinimumWidth(160); bl->addWidget(w);
+    connect(w, &QComboBox::activated, this, [this](int i) { change(tr("Change what a press does"), [=](Mapping& k) { k.step = i; }); });
+    if (m.step) { auto* by = percent(tr("Size of a step"), m.stepSize, [](Mapping& k, float x) { k.stepSize = x; }); by->setSpecialValueText(tr("Smallest")); bl->addWidget(by); }
+    l->addRow(tr("Each press"), box);
+  }
   auto* shape = new QWidget; auto* sl = new QHBoxLayout(shape); sl->setContentsMargins(0, 0, 0, 0);
   sl->addWidget(curveButton(tr("Graph"), [this, r] { const auto* e = effectiveMappings(s_.nodePath(), control_.toStdString()); return e && r < int(e->size()) ? (*e)[r].curve : Curve(); }, [this](const Curve& c) { change(tr("Change graph"), [&](Mapping& k) { k.curve = c; }, true); }, shape));
   auto* inv = new QPushButton(tr("Invert")); inv->setCheckable(true); inv->setChecked(m.min > m.max); sl->addWidget(inv); connect(inv, &QPushButton::clicked, this, [this] { change(tr("Invert the range"), [](Mapping& k) { std::swap(k.min, k.max); }); }); l->addRow(tr("Graph"), shape);

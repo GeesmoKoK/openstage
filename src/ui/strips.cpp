@@ -222,7 +222,9 @@ QWidget* StripsView::makeColumn(Node&, Strip& st) {
         auto* x = &now; auto put1 = [&](const QString& t, std::function<void(Strip&)> fn) { put(m, t, tr("Change input"), fn); };
         if (x->type == StripType::Audio) { const int n = std::max(2, s_.engine.driver() ? s_.engine.driver()->inputChannels() : 2); for (int i = 0; i < n; ++i) put1(tr("Input %1").arg(i + 1), [i](Strip& y) { y.input = i; y.inputStereo = false; }); m->addSeparator(); for (int i = 0; i + 1 < n; i += 2) put1(tr("Inputs %1-%2").arg(i + 1).arg(i + 2), [i](Strip& y) { y.input = i; y.inputStereo = true; }); }
         else if (x->type == StripType::Aux) for (int i = 1; i <= 64; ++i) put1(tr("Bus %1").arg(i), [i](Strip& y) { y.input = i; });
-        else { put1(tr("None"), [](Strip& y) { y.midiOut.clear(); }); for (auto& p : s_.midiOutputs()) put1(p, [p](Strip& y) { y.midiOut = p.toStdString(); }); }
+        else { put1(tr("None"), [](Strip& y) { y.midiOut.clear(); }); for (auto& p : s_.midiOutputs()) put1(p, [p](Strip& y) { y.midiOut = p.toStdString(); });
+          auto* in = m->addMenu(tr("Comes back on")); in->setObjectName("extInput"); const int now1 = x->inputStereo ? -2 - x->input : x->input, n = std::max(2, s_.engine.driver() ? s_.engine.driver()->inputChannels() : 2);
+          put(in, tr("No input"), tr("Change input"), [](Strip& y) { y.input = -1; }, x->input < 0); for (int i = 0; i < n; ++i) put(in, tr("Input %1").arg(i + 1), tr("Change input"), [i](Strip& y) { y.input = i; y.inputStereo = false; }, now1 == i); for (int i = 0; i + 1 < n; i += 2) put(in, tr("Inputs %1-%2").arg(i + 1).arg(i + 2), tr("Change input"), [i](Strip& y) { y.input = i; y.inputStereo = true; }, x->input >= 0 && now1 == -2 - i); }
       }));
     } else small(st.type == StripType::Instrument ? (st.aliasOf.empty() ? tr("Instrument") : tr("Shared")) : master ? tr("Master") : st.type == StripType::Output ? tr("Out %1-%2").arg(st.output + 1).arg(st.output + 2) : tr("Metronome"));
     if (st.type == StripType::Instrument || st.type == StripType::External) for (int i = 0; i <= int(st.midiFx.size()); ++i) slotBtn(100 + i, tr("MIDI effect"));
@@ -242,7 +244,7 @@ QWidget* StripsView::makeColumn(Node&, Strip& st) {
       auto* b = flat(tr("Send"), tr("Add a send"), [this, put, id](QMenu* m, Strip&) { for (int k = 1; k <= 64; ++k) put(m, tr("Bus %1").arg(k), tr("Add a send"), [this, id, k](Strip& y) { if (y.sends.size() < 8) { Send n; n.bus = k; y.sends.push_back(n); addReturn(s_, id, k); } }); });
       b->setObjectName("addSend"); v->addWidget(b);
     }
-    if (!master && st.type != StripType::Output && st.type != StripType::External) {
+    if (!master && st.type != StripType::Output) {
       auto* b = flat(st.outputIsBus ? tr("to Bus %1").arg(st.output) : tr("to Out %1-%2").arg(st.output + 1).arg(st.output + 2), tr("Output"), [this, put, id](QMenu* m, Strip& x) {
         for (int i = 0; i < 16; ++i) put(m, tr("Output %1-%2").arg(i * 2 + 1).arg(i * 2 + 2), tr("Change output"), [i](Strip& y) { y.outputIsBus = false; y.output = i * 2; }, !x.outputIsBus && x.output / 2 == i);
         auto* sub = m->addMenu(tr("Bus")); for (int k = 1; k <= 64; ++k) put(sub, tr("Bus %1").arg(k), tr("Change output"), [this, id, k](Strip& y) { y.outputIsBus = true; y.output = k; addReturn(s_, id, k); }, x.outputIsBus && x.output == k); });

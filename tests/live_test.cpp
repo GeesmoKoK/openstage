@@ -224,6 +224,18 @@ static void patchChange() {
   r.m(0x90, 24, 127); r.run(0.1); auto copy = cloneDoc(*r.d); r.e.setConcert(copy.get()); r.d = std::move(copy); r.run(0.1); CHECK(r.has(24), "undo snapshots do not interrupt");
 }
 
+static void steps() {   // buttons that move a value, programs of external instruments
+  Rig r; auto& p = Rig::node(*r.setA, Node::Patch, "p0"); std::vector<std::vector<uint8_t>> out; r.e.midiOut = [&](const std::string&, const uint8_t* b, size_t n) { out.emplace_back(b, b + n); };
+  auto& x = Rig::strip(p, StripType::External, "ext"); x.midiOut = "synth"; x.program = 3; x.input = -1;
+  ScreenControl c; c.uid = "stepper"; c.type = ControlType::Button; c.hw.type = Assignment::Cc; c.hw.number = 80; r.root.layout.controls.push_back(c);
+  Mapping m; m.kind = Mapping::Strip; m.strip = "ext"; m.param = StripParam::Program; m.step = 1; m.max = 5 / 127.f; r.root.mappings["stepper"] = {m}; r.go("p0"); r.run(0.01); out.clear();
+  auto press = [&] { r.m(0xB0, 80, 127); r.run(0.01); r.m(0xB0, 80, 0); r.run(0.01); }; using B = std::vector<uint8_t>; auto last = [&](int k) { return !out.empty() && out.back().size() == 2 && out.back()[0] >> 4 == 0xC && out.back()[1] == k; };
+  press(); CHECK(out.size() == 1 && last(4), "one program up"); press(); press(); CHECK(out.size() == 2 && last(5), "stops at the highest"); CHECK(r.e.controlText("stepper") == "6", "%s", r.e.controlText("stepper").c_str());
+  auto& k = r.root.mappings["stepper"][0]; k.step = 3; k.min = 2 / 127.f; r.e.changed(); press(); CHECK(last(2), "and from the start"); k.step = 2; k.min = 0; k.stepSize = 2 / 127.f; r.e.changed(); press(); CHECK(last(0), "down by two");
+  x.program = 7; r.e.changed(); r.run(0.01); CHECK(last(7), "a program that is edited is sent"); r.e.setControl("stepper", 1); r.run(0.01); CHECK(last(5), "from the screen"); r.e.setControl("stepper", 0); r.run(0.01); CHECK(last(5), "not when let go"); r.e.setControl("stepper", 1); r.run(0.01); CHECK(last(3), "again");
+  k = {}; k.kind = Mapping::DoAction; k.action = Action::Tempo; k.step = 1; r.e.setTempo(100); r.e.changed(); press(); r.e.poll(); CHECK(std::fabs(r.e.tempo() - 101) < 0.01, "tempo %f", r.e.tempo()); k.step = 0;
+}
+
 static void programs() {
   Rig r; std::vector<Node*> p; for (auto* n : {"p0", "p1", "p2"}) { p.push_back(&Rig::node(*r.setA, Node::Patch, n)); p.back()->hasProgram = true; p.back()->program = (int)p.size() - 1; } auto& q = Rig::node(*r.setB, Node::Patch, "q"); q.hasProgram = q.hasBank = true; q.program = 1; q.bank = 2;
   std::vector<std::vector<uint8_t>> out; r.e.midiOut = [&](const std::string& port, const uint8_t* b, size_t n) { CHECK(port == "synth", "%s", port.c_str()); out.emplace_back(b, b + n); };
@@ -343,7 +355,7 @@ static void stress() {
 int main(int argc, char** argv) {
   QCoreApplication app(argc, argv); std::setlocale(LC_NUMERIC, "C");
   const auto tmp = std::filesystem::temp_directory_path() / ("openstage-live-" + newUid()); std::filesystem::create_directories(tmp);
-  if (argc < 2) { levels(); routing(); notes(); overrides(); patchChange(); programs(); controls(); clocks(); audioIn(tmp.string()); tunerMute(); alias(); }
+  if (argc < 2) { levels(); routing(); notes(); overrides(); patchChange(); programs(); steps(); controls(); clocks(); audioIn(tmp.string()); tunerMute(); alias(); }
   stress();
   std::filesystem::remove_all(tmp);
   std::puts(fails ? "live FAILED" : "live ok"); return fails != 0;

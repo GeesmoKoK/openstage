@@ -26,7 +26,7 @@ struct LiveSettings {
   int programBase = 1;               // how the first program is written
 };
 struct TunerReading { bool valid = false; float hz = 0, cents = 0; int note = 0; };
-struct PlaybackInfo { bool valid = false; double position = 0, length = 0; std::vector<std::pair<std::string, double>> markers; std::string file; };
+struct PlaybackInfo { bool valid = false; double position = 0, length = 0, bar = 0 /* seconds of the file, 0 = not in time with the concert */; std::vector<std::pair<std::string, double>> markers; std::string file; };
 
 class LiveEngine {
  public:

@@ -32,9 +32,9 @@ template <class F> void fields(Strip& s, F&& f) {
   f("program", s.program, -1, 127); f("bankMsb", s.bankMsb, -1, 127); f("bankLsb", s.bankLsb, -1, 127);
 }
 template <class F> void fields(Mapping& s, F&& f) {
-  f("kind", s.kind, 0, 3); f("strip", s.strip); f("param", s.param, 0, (int)StripParam::MidiCc); f("index", s.index, 0, 4096); f("slot", s.slot, -1, 4096);
+  f("kind", s.kind, 0, 3); f("strip", s.strip); f("param", s.param, 0, (int)StripParam::Program); f("index", s.index, 0, 4096); f("slot", s.slot, -1, 4096);
   f("paramId", s.paramId); f("action", s.action, 0, (int)Action::Count - 1); f("min", s.min, -1e9, 1e9); f("max", s.max, -1e9, 1e9); f("curve", s.curve);
-  f("saved", s.saved, 0, 1); f("hasSaved", s.hasSaved); f("onPatch", s.onPatch, 0, 3); f("useVelocity", s.useVelocity);
+  f("saved", s.saved, 0, 1); f("hasSaved", s.hasSaved); f("onPatch", s.onPatch, 0, 3); f("useVelocity", s.useVelocity); f("step", s.step, 0, 3); f("stepSize", s.stepSize, 0, 1);
 }
 template <class F> void fields(Assignment& s, F&& f) {
   f("device", s.device); f("channel", s.channel, 0, 16); f("type", s.type, 0, 5); f("number", s.number, 0, 16383); f("mode", s.mode, 0, 6);

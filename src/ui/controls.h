@@ -12,7 +12,7 @@ struct ControlView {
   std::vector<int> held;
   struct Layer { QString name; QColor color; int lo, hi; }; std::vector<Layer> layers;
   struct Item { QString text, number; QColor color; std::string uid; bool current = false, set = false; }; std::vector<Item> items, sets;
-  std::shared_ptr<const std::vector<float>> peaks; double pos = 0; std::vector<double> marks;
+  std::shared_ptr<const std::vector<float>> peaks; double pos = 0, length = 0, bar = 0; std::vector<double> marks;   // seconds; bar 0 = the ruler shows time
   float peak[2] = {}, hold[2] = {};
   QPixmap image;
 };

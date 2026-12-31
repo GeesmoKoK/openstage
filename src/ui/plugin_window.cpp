@@ -122,13 +122,13 @@ class WaveView : public QWidget {
   QSize sizeHint() const override { return {560, 150}; }
   void paintEvent(QPaintEvent*) override {
     QPainter p(this); p.setRenderHint(QPainter::Antialiasing); const double len = file_ ? file_->length() : loop_->length(), at = file_ ? file_->position() : loop_->position();
-    ScreenControl c = defaultControl(ControlType::Waveform); c.x = c.y = 0; c.w = float(width()); c.h = float(height() - 38); ControlView v; v.color = accent; v.textColor = text; v.pos = len > 0 ? std::clamp(at / len, 0., 1.) : 0;
+    ScreenControl c = defaultControl(ControlType::Waveform); c.x = c.y = 0; c.w = float(width()); c.h = float(height() - 38); ControlView v; v.color = accent; v.textColor = text; v.pos = len > 0 ? std::clamp(at / len, 0., 1.) : 0; v.length = len; const double bar = file_ ? file_->barSeconds() : 0; v.bar = bar;
     if (file_) { v.peaks = filePeaks(file_->filePath()); v.text = QFileInfo(q(file_->filePath())).fileName(); } else { if (len > 0) v.peaks = std::make_shared<const std::vector<float>>(loop_->peaks()); v.text = tr("Nothing recorded"); }
     const auto marks = file_ ? file_->markers() : decltype(file_->markers()){}; for (auto& m : marks) v.marks.push_back(len > 0 ? m.second / len : 0);
     paintControl(p, c, v); auto f = font(); f.setPixelSize(11); p.setFont(f); p.setPen(on); const QFontMetrics fm(f);
     for (size_t i = 0; i < marks.size(); ++i) { const double x = v.marks[i] * width(), to = i + 1 < marks.size() ? v.marks[i + 1] * width() : width(); p.drawText(QRectF(x + 2, height() - 36, to - x - 4, 16), Qt::AlignVCenter | Qt::AlignLeft, fm.elidedText(q(marks[i].first), Qt::ElideRight, int(to - x - 4))); }
     static const char* states[] = {QT_TR_NOOP("Empty"), QT_TR_NOOP("Waiting"), QT_TR_NOOP("Recording"), QT_TR_NOOP("Playing"), QT_TR_NOOP("Overdubbing"), QT_TR_NOOP("Stopped")};
-    p.setPen(text); p.drawText(QRectF(2, height() - 19, width() - 4, 18), Qt::AlignVCenter | Qt::AlignLeft, tr("%1 of %2").arg(time(at), time(len))); p.setPen(dim); p.drawText(QRectF(2, height() - 19, width() - 4, 18), Qt::AlignVCenter | Qt::AlignRight, (loop_ ? QObject::tr(states[loop_->state()]) + "   " : QString()) + tr("%1 BPM").arg(s_.engine.tempo(), 0, 'f', 1));
+    p.setPen(text); p.drawText(QRectF(2, height() - 19, width() - 4, 18), Qt::AlignVCenter | Qt::AlignLeft, (bar > 0 && len > 0 ? tr("Bar %1 of %2").arg(int(at / bar) + 1).arg(int(std::ceil(len / bar - 1e-6))) + "   " : QString()) + tr("%1 of %2").arg(time(at), time(len))); p.setPen(dim); p.drawText(QRectF(2, height() - 19, width() - 4, 18), Qt::AlignVCenter | Qt::AlignRight, (loop_ ? QObject::tr(states[loop_->state()]) + "   " : QString()) + tr("%1 BPM").arg(s_.engine.tempo(), 0, 'f', 1));
   }
   void mousePressEvent(QMouseEvent* e) override { if (e->button() == Qt::LeftButton) go(e->position().x()); }
   void mouseMoveEvent(QMouseEvent* e) override { if (e->buttons() & Qt::LeftButton) go(e->position().x()); }

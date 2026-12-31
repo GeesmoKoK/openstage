@@ -358,7 +358,7 @@ QString actionName(Action a) {
 }
 QString paramName(StripParam p) {
   switch (p) { case StripParam::Volume: return T("Volume"); case StripParam::Pan: return T("Pan"); case StripParam::Mute: return T("Mute"); case StripParam::Solo: return T("Solo");
-    case StripParam::Expression: return T("Expression"); case StripParam::SendLevel: return T("Send"); default: return T("MIDI controller"); }
+    case StripParam::Expression: return T("Expression"); case StripParam::SendLevel: return T("Send"); case StripParam::Program: return T("Program"); default: return T("MIDI controller"); }
 }
 QString controlTypeName(ControlType t) {
   switch (t) {

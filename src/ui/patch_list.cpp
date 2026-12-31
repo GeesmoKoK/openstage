@@ -12,8 +12,12 @@
 namespace osg::ui {
 static QStringList roots(Session&, const QStringList&);
 using namespace theme;
-static constexpr int kUid = Qt::UserRole, kColor = Qt::UserRole + 1, kSkip = Qt::UserRole + 2, kLive = Qt::UserRole + 3;
+static constexpr int kUid = Qt::UserRole, kColor = Qt::UserRole + 1, kSkip = Qt::UserRole + 2, kLive = Qt::UserRole + 3, kTwice = Qt::UserRole + 4;
 static std::vector<std::unique_ptr<Node>> clip;
+const Node* sameProgram(Node& root, const Node& n) {
+  if (n.hasProgram) for (auto* o : patches(root, true)) if (o->uid != n.uid && o->hasProgram && o->program == n.program && o->hasBank == n.hasBank && (!n.hasBank || o->bank == n.bank)) return o;
+  return nullptr;
+}
 
 namespace {
 class Row : public QStyledItemDelegate {
@@ -21,7 +25,7 @@ class Row : public QStyledItemDelegate {
   using QStyledItemDelegate::QStyledItemDelegate;
   QSize sizeHint(const QStyleOptionViewItem& o, const QModelIndex& i) const override { return {QStyledItemDelegate::sizeHint(o, i).width(), row}; }
   void paint(QPainter* p, const QStyleOptionViewItem& o, const QModelIndex& i) const override {
-    QStyleOptionViewItem k(o); initStyleOption(&k, i); const QModelIndex a = i.siblingAtColumn(0); const bool skip = a.data(kSkip).toBool(); k.palette.setColor(QPalette::Text, skip ? QColor(0x5d, 0x68, 0x61) : i.column() ? dim : text); k.font.setItalic(skip); k.widget->style()->drawControl(QStyle::CE_ItemViewItem, &k, p, k.widget);
+    QStyleOptionViewItem k(o); initStyleOption(&k, i); const QModelIndex a = i.siblingAtColumn(0); const bool skip = a.data(kSkip).toBool(); k.palette.setColor(QPalette::Text, skip ? QColor(0x5d, 0x68, 0x61) : i.column() ? i.data(kTwice).toBool() ? warn : dim : text); k.font.setItalic(skip); k.widget->style()->drawControl(QStyle::CE_ItemViewItem, &k, p, k.widget);
     if (i.column() == 0) { p->fillRect(QRect(o.rect.left() - 2, o.rect.top() + 3, a.data(kLive).toBool() ? 6 : 3, o.rect.height() - 6), swatch(a.data(kColor).toInt())); }
   }
   void setModelData(QWidget* e, QAbstractItemModel* m, const QModelIndex& i) const override { if (auto* l = qobject_cast<QLineEdit*>(e); l && (i.column() || !l->text().trimmed().isEmpty())) m->setData(i, l->text().trimmed()); }
@@ -82,7 +86,7 @@ void PatchList::rebuild() {
 }
 void PatchList::refresh() {
   filling_ = true; const QString live = q(s_.engine.currentPatch());
-  for (QTreeWidgetItemIterator i(tree); *i; ++i) { auto p = pathTo(s_.root(), (*i)->data(0, kUid).toString().toStdString()); if (p.empty()) continue; const Node& n = *p.back(); if ((*i)->text(0) != q(n.name)) (*i)->setText(0, q(n.name)); const QString no = n.hasProgram ? QString::number(n.program + counting().programs) : QString(); if ((*i)->text(1) != no) (*i)->setText(1, no); (*i)->setData(0, kLive, (*i)->data(0, kUid).toString() == live); }
+  for (QTreeWidgetItemIterator i(tree); *i; ++i) { auto p = pathTo(s_.root(), (*i)->data(0, kUid).toString().toStdString()); if (p.empty()) continue; const Node& n = *p.back(); if ((*i)->text(0) != q(n.name)) (*i)->setText(0, q(n.name)); const QString no = n.hasProgram ? QString::number(n.program + counting().programs) : QString(); if ((*i)->text(1) != no) (*i)->setText(1, no); const Node* o = sameProgram(s_.root(), n); (*i)->setData(1, kTwice, o != nullptr); (*i)->setToolTip(1, o ? tr("%1 has the same number").arg(q(o->name)) : QString()); (*i)->setData(0, kLive, (*i)->data(0, kUid).toString() == live); }
   filling_ = false;
 }
 QTreeWidgetItem* PatchList::item(const QString& id) const { for (QTreeWidgetItemIterator i(tree); *i; ++i) if ((*i)->data(0, kUid).toString() == id) return *i; return nullptr; }
@@ -98,7 +102,8 @@ void PatchList::insert(std::vector<std::unique_ptr<Node>> v, const QString& name
   if (v.empty()) return;
   std::string anchor = s_.node().uid;     // each one goes after the one before
   s_.edit(name, [&] {
-    for (auto& n : v) { auto p = pathTo(s_.root(), anchor); Node* at = p.back(); Node* parent = at; size_t pos = at->children.size();
+    std::function<void(Node&)> renumber = [&](Node& k) { if (sameProgram(s_.root(), k)) k.hasProgram = false; for (auto& c : k.children) renumber(*c); };   // a copy does not take the number of the original
+    for (auto& n : v) { renumber(*n); auto p = pathTo(s_.root(), anchor); Node* at = p.back(); Node* parent = at; size_t pos = at->children.size();
       while (parent->kind == Node::Patch || (n->kind == Node::Set && parent->kind == Node::Set)) { Node* up = p[p.size() - 2]; for (size_t i = 0; i < up->children.size(); ++i) if (up->children[i].get() == parent) pos = i + 1; parent = up; p.pop_back(); }
       anchor = n->uid; parent->children.insert(parent->children.begin() + pos, std::move(n)); }
   });

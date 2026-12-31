@@ -147,6 +147,7 @@ class Playback : public Base, public dsp::SampleLoadable, public PlaybackApi, pu
 
   double position() const override { std::lock_guard<std::mutex> l(mx_); auto* f = cur_.load(); return f ? shown_.load() / f->rate : 0; }
   double length() const override { std::lock_guard<std::mutex> l(mx_); auto* f = cur_.load(); return f ? (double)f->frames / f->rate : 0; }
+  double barSeconds() const override { return bar_; }
   bool isPlaying() const override { return running_; }
   std::vector<std::pair<std::string, double>> markers() const override { std::lock_guard<std::mutex> l(mx_); return *marks_.load(); }
   std::string filePath() const override { std::lock_guard<std::mutex> l(mx_); auto* f = cur_.load(); return f ? f->path : std::string(); }
@@ -163,6 +164,7 @@ class Playback : public Base, public dsp::SampleLoadable, public PlaybackApi, pu
     struct Leave { std::atomic<uint32_t>& s; ~Leave() { s.fetch_add(1); } } leave{seq_};
     File* f = cur_.load(); mk_ = marks_.load();
     const bool fresh = t.samplePos != lastSample_; lastSample_ = t.samplePos + N;
+    bar_ = pb(SYNC) ? 240 / std::max(1.0, t.bpm) * t.tsNum / std::max(1, t.tsDen) * speed(t.bpm) : 0;
     if (fresh) {  // back after a patch change
       gPlay_ = 0; gJump_ = -1; gStep_ = 0; wasPlaying_ = t.playing && !pb(SYNC);
       if (pb(AUTO)) on(true);
@@ -257,6 +259,7 @@ class Playback : public Base, public dsp::SampleLoadable, public PlaybackApi, pu
     }
     return 0;
   }
+  std::atomic<double> bar_{0};
   double speed(double bpm) const { return p(SPEED) * 0.01 * (p(FTEMPO) > 0 ? bpm / p(FTEMPO) : 1); }
   double rate(const File& f, double bpm) const { return speed(bpm) * f.rate / sr_; }  // file frames per output frame
   // What is heard now; the stretcher has read further.

@@ -22,7 +22,7 @@ namespace {
 using namespace sonora;
 using dsp::dB2lin;
 constexpr int kEv = 1024, kHw = 64, kPorts = 64, kHeld = 128, kSends = 8;
-constexpr int kBend = -1, kTouch = -2, kBypass = -1;   // kBypass: as a plug-in mapping's paramId
+constexpr int kBend = -1, kTouch = -2, kProgram = -3, kBypass = -1;   // kBypass: as a plug-in mapping's paramId
 
 const bool registered = [] {
   auto add = [](const char* id, const char* cat, const char* name, bool inst, std::unique_ptr<Processor> (*f)()) { ProcessorRegistry::add({id, cat, name, inst, f}); };
@@ -114,10 +114,11 @@ struct Smooth { float v = 0; bool set = false; float next(float t, float k) { re
 struct StripState {                  // what a strip keeps between graphs
   std::string uid; int id = 0;
   std::map<int, std::shared_ptr<Inst>> inst;                    // control thread; key = Mapping::slot
-  float mGain = -1, mPan = -9; int mMute = -1, mSolo = -1; std::array<float, kSends> mSend; // last values from the concert
+  float mGain = -1, mPan = -9; int mMute = -1, mSolo = -1, mProgram = -2; std::array<float, kSends> mSend; // last values from the concert
   std::shared_ptr<Delay> delay;
   std::atomic<float> gain{1}, pan{0}, expr{1}, send[kSends], cc[130], peak[2];
   std::atomic<bool> mute{false}, solo{false}, finished{false}, feedback{false};
+  std::atomic<int> program{-1};                                 // sent last to an external instrument
   std::atomic<int> tuneBend{0};                                 // master tuning for plug-ins that cannot be tuned
   // ---- audio thread ----
   std::vector<float> buf[2]; MidiEvent ev[kEv]; int nEv = 0;
@@ -242,6 +243,10 @@ struct LiveEngine::Impl : AudioCallback {
     if (s.gain != st->mGain) st->gain = st->mGain = s.gain;
     if (s.pan != st->mPan) st->pan = st->mPan = s.pan;
     if (s.mute != st->mMute) { st->mMute = s.mute; st->mute = s.mute; }
+    if (s.program != st->mProgram) {   // changed while it plays: heard at once
+      const bool first = st->mProgram == -2; st->mProgram = st->program = s.program;
+      if (!first && s.program >= 0 && s.type == StripType::External) { In i; i.kind = In::StripCc; i.strip = st->id; i.cc = kProgram; i.v = (float)s.program; i.t = nowNs(); evq.push(i); }
+    }
     if (s.solo != st->mSolo) { st->mSolo = s.solo; st->solo = s.solo; }
     for (size_t i = 0; i < s.sends.size() && i < kSends; ++i) if (const float l = s.sends[i].mute ? 0 : s.sends[i].level; l != st->mSend[i]) st->send[i] = st->mSend[i] = l;
     std::vector<std::pair<int, const Slot*>> want;
@@ -476,7 +481,7 @@ struct LiveEngine::Impl : AudioCallback {
         if (m.m.kind == Mapping::DoAction) continue;
         const OnPatch o = m.m.onPatch == OnPatch::Setting ? set.onPatch : m.m.onPatch;
         if (o == OnPatch::Reset && m.m.hasSaved) setNorm(m, m.m.saved, false);
-        if (o == OnPatch::MatchHardware && c.st->hw >= 0) { setNorm(m, m.norm(c.st->hw), false); c.st->value = c.st->hw.load(); }
+        if (o == OnPatch::MatchHardware && c.st->hw >= 0 && !m.m.step) { setNorm(m, m.norm(c.st->hw), false); c.st->value = c.st->hw.load(); }
       }
       if (c.mapped) c.st->picked = c.st->hw >= 0 && std::fabs(c.st->hw - value(c)) < 0.02f;
     }
@@ -500,6 +505,12 @@ struct LiveEngine::Impl : AudioCallback {
         s.cc[(size_t)(std::clamp(m.m.index, -2, 127) + 2)] = n;
         In i; i.kind = In::StripCc; i.strip = s.id; i.cc = m.m.index; i.v = n;
         if (audio) stripCc(i, curFrame); else { i.t = nowNs(); evq.push(i); }
+        break;
+      }
+      case StripParam::Program: {
+        const int k = (int)std::lround(n * 127); if (s.program.exchange(k) == k) return;
+        In i; i.kind = In::StripCc; i.strip = s.id; i.cc = kProgram; i.v = (float)k;
+        if (audio) stripCc(i, curFrame); else { i.t = nowNs(); evq.push(i); }
       }
     }
   }
@@ -516,6 +527,7 @@ struct LiveEngine::Impl : AudioCallback {
       case StripParam::Expression: return s.expr;
       case StripParam::SendLevel: return gainToPos(s.send[m.m.index]);
       case StripParam::MidiCc: return std::max(0.f, s.cc[(size_t)(std::clamp(m.m.index, -2, 127) + 2)].load());
+      case StripParam::Program: return (float)std::max(0, s.program.load()) / 127;
     }
     return 0;
   }
@@ -533,7 +545,7 @@ struct LiveEngine::Impl : AudioCallback {
   // Where the control stands. Its own position as long as the parameter still agrees with it.
   float value(const GControl& c) const {
     const float x = c.st->value; if (c.maps.empty()) return x;
-    const GMap& m = c.maps[0];
+    const GMap& m = c.maps[0]; if (m.m.step) return 0;   // a button that is pressed again and again
     if (m.m.kind == Mapping::DoAction) { const float v = actionValue(m.m.action); return v < 0 ? x : v; }
     if (m.st && (c.type == ControlType::MeterV || c.type == ControlType::MeterH || c.type == ControlType::Vu)) {
       const auto* pk = graph && graph->master == m.st ? masterPeak : m.st->peak; return gainToPos(std::max(pk[0], pk[1]));
@@ -557,12 +569,24 @@ struct LiveEngine::Impl : AudioCallback {
       default: return false;
     }
   }
+  static float stepped(const GMap& m, float now, float unit) {
+    const float lo = std::min(m.m.min, m.m.max), hi = std::max(m.m.min, m.m.max), by = std::max(m.m.stepSize, unit);
+    if (m.m.step == 3 && now > hi - unit * 0.51f) return lo;
+    return std::clamp(now + (m.m.step == 2 ? -by : by), lo, hi);
+  }
+  static float unitOf(const GMap& m) {
+    if (m.i) return m.steps ? 1.f / (m.steps - 1) : 1.f / 127;
+    return m.m.param == StripParam::Mute || m.m.param == StripParam::Solo ? 1.f : 1.f / 127;
+  }
   // x = new position; press = this message is a button going down.
   void apply(const GControl& c, float x, float vel, bool press, bool audio, int64_t t) {
     for (auto& m : c.maps) {
+      if (m.m.step && !press) continue;
+      if (m.m.kind != Mapping::DoAction && m.m.step) { setNorm(m, stepped(m, getNorm(m), unitOf(m)), audio); continue; }
       if (m.m.kind != Mapping::DoAction) { setNorm(m, m.norm(m.m.useVelocity ? x * vel : x), audio); continue; }
       const Action a = m.m.action; float v = 1;
-      if (isValue(a)) v = m.norm(x); else if (isToggle(a) && !audio) v = x; else if (!press) continue; else if (isToggle(a)) v = -1;
+      if (m.m.step && (a == Action::Tempo || a == Action::MasterTuning)) v = stepped(m, actionValue(a), a == Action::Tempo ? 1.f / 280 : 1.f / 200);
+      else if (isValue(a)) v = m.norm(x); else if (isToggle(a) && !audio) v = x; else if (!press) continue; else if (isToggle(a)) v = -1;
       if (a == Action::Panic && audio) { panic(); continue; }
       if (rtAction(a, v)) continue;
       if (audio) up.push({Up::Act, -1, 0, 0, 0, true, a, v, 0, t}); else act(a, v, t);
@@ -659,7 +683,10 @@ struct LiveEngine::Impl : AudioCallback {
     if (num == 64) { st.sustain = d >= 64; if (!st.sustain) st.pedalNotes = 0; }
     if (num >= 0) push(st, 0xB0 | c, num, d, frame);
   }
-  void stripCc(const In& i, int frame) { for (auto& e : g->e) if (e.g->st->id == i.strip) toStrip(*e.g, 0, i.cc, i.v, frame); }
+  void sendProgram(const GStrip& s, int program) {
+    const int v[3] = {s.msb, s.lsb, program}; for (int k = 0; k < 3; ++k) if (v[k] >= 0) send(s, {0, (uint8_t)(k == 2 ? 0xC0 : 0xB0), (uint8_t)(k == 2 ? v[k] : k * 32), (uint8_t)(k == 2 ? 0 : v[k]), nullptr, 0});
+  }
+  void stripCc(const In& i, int frame) { for (auto& e : g->e) if (e.g->st->id == i.strip) if (i.cc == kProgram) { if (!e.tail && e.g->type == StripType::External) sendProgram(*e.g, (int)i.v); } else toStrip(*e.g, 0, i.cc, i.v, frame); }
   void controller(int port, int ch, int num, float v, int frame, bool blocked) {
     for (auto& e : g->e) {
       const GStrip& s = *e.g; if (!hears(s, port, ch)) continue;
@@ -932,8 +959,7 @@ struct LiveEngine::Impl : AudioCallback {
       if (!e.tail && !st.live) {
         st.live = true; st.killing = false;
         if (s.type == StripType::External && (s.program >= 0 || s.msb >= 0 || s.lsb >= 0)) {  // select the sound first
-          const MidiEvent head[3] = {{0, 0xB0, 0, (uint8_t)std::max(0, s.msb), nullptr, 0}, {0, 0xB0, 32, (uint8_t)std::max(0, s.lsb), nullptr, 0}, {0, 0xC0, (uint8_t)std::max(0, s.program), 0, nullptr, 0}};
-          for (int k = 0; k < 3; ++k) if ((k == 0 ? s.msb : k == 1 ? s.lsb : s.program) >= 0) send(s, head[k]);
+          st.program = s.program; sendProgram(s, s.program);
         }
       } else if (e.tail) st.live = false;
       held += st.nHeld + st.pedalNotes; tails |= e.tail && s.type < StripType::Aux && !st.finished;
@@ -1199,6 +1225,7 @@ std::string LiveEngine::controlTarget(const std::string& uid) const {
     case StripParam::Volume: return "Volume"; case StripParam::Pan: return "Pan"; case StripParam::Mute: return "Mute"; case StripParam::Solo: return "Solo";
     case StripParam::Expression: return "Expression"; case StripParam::SendLevel: return "Send " + std::to_string(m.m.index + 1);
     case StripParam::MidiCc: return m.m.index == kBend ? "Pitch Bend" : m.m.index == kTouch ? "Aftertouch" : "CC " + std::to_string(m.m.index);
+    case StripParam::Program: return "Program";
   }
   return {};
 }
@@ -1237,6 +1264,7 @@ std::string LiveEngine::controlText(const std::string& uid) const {
     case StripParam::Mute: case StripParam::Solo: return n >= 0.5f ? "On" : "Off";
     case StripParam::Expression: std::snprintf(s, sizeof s, "%.0f %%", n * 100); return s;
     case StripParam::MidiCc: std::snprintf(s, sizeof s, "%d", (int)std::lround(n * 127)); return s;
+    case StripParam::Program: return m.st->program < 0 ? "-" : std::to_string(m.st->program + d->set.programBase);
   }
   return {};
 }
@@ -1315,7 +1343,7 @@ TunerReading LiveEngine::tuner() const {
 }
 PlaybackInfo LiveEngine::playback(const std::string& strip, int slot) const {
   PlaybackInfo r; auto i = d->instOf(strip, slot); auto* p = i ? dynamic_cast<PlaybackApi*>(i->p.get()) : nullptr;
-  if (p) { r.file = p->filePath(); r.valid = !r.file.empty(); r.position = p->position(); r.length = p->length(); r.markers = p->markers(); }
+  if (p) { r.file = p->filePath(); r.valid = !r.file.empty(); r.position = p->position(); r.length = p->length(); r.markers = p->markers(); r.bar = p->barSeconds(); }
   return r;
 }
 

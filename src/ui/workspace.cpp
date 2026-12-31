@@ -84,7 +84,7 @@ ControlView Workspace::view(const ScreenControl& c) const {
     }
     case ControlType::Waveform:
       if (m && m->kind == Mapping::Plugin) if (auto i = e.playback(m->strip, m->slot); i.valid) {
-        v.peaks = filePeaks(i.file); v.pos = i.length > 0 ? i.position / i.length : 0; for (auto& k : i.markers) v.marks.push_back(i.length > 0 ? k.second / i.length : 0);
+        v.peaks = filePeaks(i.file); v.pos = i.length > 0 ? i.position / i.length : 0; v.length = i.length; v.bar = i.bar; for (auto& k : i.markers) v.marks.push_back(i.length > 0 ? k.second / i.length : 0);
         v.text = QFileInfo(q(i.file)).fileName();
       }
       break;

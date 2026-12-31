@@ -1,4 +1,5 @@
 #include "inspector.h"
+#include "patch_list.h"
 #include <QFileDialog>
 #include <QHeaderView>
 #include <QHBoxLayout>
@@ -64,7 +65,9 @@ void Inspector::nodePages() {
   { Form<Node> f(s_, formColumn(page, h, kindName), key, get);
     f.text(tr("Name"), &Node::name);
     if (n.kind != Node::Concert) { f.figure(tr("Figure"), &Node::icon); f.color(tr("Colour"), &Node::color); f.check(tr("Skip in the list"), &Node::skip);
-      f.check(tr("Has a program number"), &Node::hasProgram); if (n.hasProgram) { auto* w = new QSpinBox; const int base = counting().programs; w->setRange(base, base + 127); w->setValue(n.program + base); f.put(tr("Program"), w); connect(w, &QSpinBox::valueChanged, w, f.set<int>(tr("Program"), [base](Node& t, int v) { t.program = v - base; }, true)); }
+      f.check(tr("Has a program number"), &Node::hasProgram); if (n.hasProgram) { auto* w = new QSpinBox; const int base = counting().programs; w->setRange(base, base + 127); w->setValue(n.program + base); f.put(tr("Program"), w); connect(w, &QSpinBox::valueChanged, w, f.set<int>(tr("Program"), [base](Node& t, int v) { t.program = v - base; }, true));
+        auto* twice = new QLabel; twice->setProperty("role", "warn"); f.put(QString(), twice); twice->setObjectName("programTwice");
+        auto look = [this, twice, id = n.uid] { auto p = pathTo(s_.root(), id); const Node* o = p.empty() ? nullptr : sameProgram(s_.root(), *p.back()); twice->setText(o ? tr("Also used by %1").arg(q(o->name)) : QString()); }; look(); connect(&s_, &Session::changed, twice, look); connect(&s_, &Session::tweaked, twice, look); }
       f.check(tr("Has a bank"), &Node::hasBank); if (n.hasBank) f.num(tr("Bank"), &Node::bank, 0, 16383); }
   }
   { Form<Node> f(s_, formColumn(page, h, tr("Time and pitch")), key, get);
@@ -143,8 +146,8 @@ void Inspector::stripPages() {
   QHBoxLayout* h; auto* page = columns(tr("Strip"), h);
   { Form<Strip> f(s_, formColumn(page, h, tr("Strip")), key, get); f.text(tr("Name"), &Strip::name); f.figure(tr("Figure"), &Strip::icon); f.color(tr("Colour"), &Strip::color); if (st.type == StripType::Audio) f.check(tr("Protect against feedback"), &Strip::feedbackProtection); }
   { Form<Strip> f(s_, formColumn(page, h, tr("Signal")), key, get);
-    if (st.type == StripType::Audio || st.type == StripType::Aux) { auto* w = new QSpinBox; w->setRange(1, 64); w->setValue(st.type == StripType::Audio ? st.input + 1 : st.input); const bool audio = st.type == StripType::Audio; const QString t = audio ? tr("Input channel") : tr("Input bus"); f.put(t, w); connect(w, &QSpinBox::valueChanged, w, f.set<int>(t, [audio](Strip& x, int v) { x.input = audio ? v - 1 : v; }, true)); f.check(tr("Stereo input"), &Strip::inputStereo); }
-    if (st.type != StripType::Master && st.type != StripType::External) {
+    if (st.type <= StripType::Aux && st.type != StripType::Instrument) { const bool audio = st.type != StripType::Aux, ext = st.type == StripType::External; auto* w = new QSpinBox; w->setRange(ext ? 0 : 1, 64); if (ext) w->setSpecialValueText(tr("None")); w->setValue(audio ? st.input + 1 : st.input); const QString t = audio ? tr("Input channel") : tr("Input bus"); f.put(t, w); connect(w, &QSpinBox::valueChanged, w, f.set<int>(t, [audio](Strip& x, int v) { x.input = audio ? v - 1 : v; }, true)); f.check(tr("Stereo input"), &Strip::inputStereo); }
+    if (st.type != StripType::Master) {
       auto* o = new QComboBox; for (int i = 1; i <= 16; ++i) o->addItem(tr("Output %1-%2").arg(i * 2 - 1).arg(i * 2)); for (int i = 1; i <= 64; ++i) o->addItem(tr("Bus %1").arg(i)); o->setCurrentIndex(st.outputIsBus ? 15 + st.output : st.output / 2);
       if (st.type != StripType::Output) { f.put(tr("Output"), o); connect(o, &QComboBox::activated, o, f.set<int>(tr("Output"), [this](Strip& x, int v) { const std::string id = x.uid; x.outputIsBus = v >= 16; x.output = v >= 16 ? v - 15 : v * 2; if (v >= 16) addReturn(s_, id, v - 15); }, false)); } else { delete o; f.num(tr("First channel"), &Strip::output, 0, 62); }
       f.check(tr("Stereo output"), &Strip::outputStereo); f.check(tr("Pan both sides separately"), &Strip::stereoPan); if (st.stereoPan) f.real(tr("Width"), &Strip::width, -100, 100, 5, " %", 100, 0); } }

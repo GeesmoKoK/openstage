@@ -272,7 +272,7 @@ class Arp : public MidiFx {
  protected:
   struct Key { uint8_t note, vel, ch; bool down; };
   void run(const MidiBuf& in, const TransportInfo& t) override {
-    b0_ = t.ppq;
+    b0_ = t.ppq; drop();   // Latch may have been switched off
     const bool jump = next_ >= 0 && std::fabs(b0_ - next_) > 0.01, rate = div() != div_;
     if (rate && !pb(SYNC)) { const double at = org_ + k_ * div_; div_ = div(); org_ = at; k_ = 0; }  // the next step stays where it was
     div_ = div();

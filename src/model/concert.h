@@ -73,7 +73,7 @@ enum class Action {
   MasterMute, TapTempo, Metronome, BeatClock, BeatCount, MidiDisplay, Panic, CpuLoad, Record, PlayStop, Play, Stop, Continue,
   ComparePatch, CurrentTime, SmartTab, LinkPeers, LinkQuantum, OctaveUp, OctaveDown, ShowPlugin, ImagePage, Tempo, NextPage, PrevPage, Count
 };
-enum class StripParam { Volume, Pan, Mute, Solo, Expression, SendLevel, MidiCc };
+enum class StripParam { Volume, Pan, Mute, Solo, Expression, SendLevel, MidiCc, Program };   // Program: of an external instrument
 
 struct Mapping {
   enum Kind { Strip, Plugin, DoAction, AllStrips } kind = Strip;
@@ -88,6 +88,7 @@ struct Mapping {
   float saved = 0; bool hasSaved = false;  // normalized
   OnPatch onPatch = OnPatch::Setting;
   bool useVelocity = false;
+  int step = 0; float stepSize = 0; // a press moves the present value: 1 up, 2 down, 3 up and then from the start; 0 = smallest step
   Bytes raw;                        // archive as read
 };
 

@@ -13,6 +13,7 @@ struct PlaybackApi {                  // osg.playback; files are set through Slo
   virtual double position() const = 0;                                    // seconds in the file
   virtual double length() const = 0;
   virtual bool isPlaying() const = 0;
+  virtual double barSeconds() const = 0;                                  // of the file; 0 = Sync is off
   virtual std::vector<std::pair<std::string, double>> markers() const = 0;  // name, seconds
   virtual std::string filePath() const = 0;
   virtual void locate(double seconds) = 0;

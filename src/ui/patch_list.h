@@ -23,6 +23,7 @@ class PatchTree : public QTreeWidget {
   std::function<bool(const QString&)> number;
 };
 
+const Node* sameProgram(Node& root, const Node&);      // another patch with the same program number and bank
 class PatchList : public QWidget {
   Q_OBJECT
  public:

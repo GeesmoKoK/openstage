@@ -6,6 +6,7 @@
 #include <QComboBox>
 #include <QInputDialog>
 #include <QLabel>
+#include <QSpinBox>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
@@ -162,6 +163,20 @@ static void round5() {
   // straight to the stage
   QTemporaryDir d; QString err; CHECK(r.s.save(d.filePath("Last.concert"), &err)); r.w.startUp(1); wait(); CHECK(!r.s.onStage); r.w.startUp(3); wait(); CHECK(r.s.onStage && r.s.title() == "Last"); r.act("modeEdit");
 }
+static void round6() {
+  Rig r("Bare Stage"); auto& s = r.s; const auto a = s.node().uid; s.edit("no", [&] { s.node().hasProgram = true; s.node().program = 4; }); wait();
+  // a copy takes no number, and a number used twice is marked
+  r.act("duplicate"); const auto b = s.node().uid; CHECK(b != a && !s.node().hasProgram); s.edit("no", [&] { s.node().hasProgram = true; s.node().program = 4; }); s.selectNode(a); wait(); s.selectNode(b); wait(); CHECK(sameProgram(s.root(), s.node()) && sameProgram(s.root(), s.node())->uid == a);
+  auto* l = r.w.inspector->findChild<QLabel*>("programTwice"); CHECK(l && l->text().startsWith("Also used by")); s.edit("no", [&] { s.node().hasBank = true; s.node().bank = 3; }); CHECK(!sameProgram(s.root(), s.node())); s.edit("no", [&] { s.node().hasBank = false; s.node().program = 5; }); wait(); l = r.w.inspector->findChild<QLabel*>("programTwice"); CHECK(l && l->text().isEmpty());
+  // where an external instrument comes back
+  r.w.strips->addStrips(StripType::External, 1, false); wait(); const auto id = s.strip()->uid; auto* col = r.w.strips->findChild<QWidget*>("strip:" + q(id)); CHECK(col && col->findChild<QToolButton*>("output")); bool in = false; for (auto* w : r.w.inspector->findChildren<QSpinBox*>()) if (w->accessibleName() == "Input channel") { in = true; w->setValue(3); } CHECK(in && findStrip(s.root(), id)->input == 2); for (auto* w : r.w.inspector->findChildren<QSpinBox*>()) if (w->accessibleName() == "Input channel") { w->setValue(0); break; } CHECK(findStrip(s.root(), id)->input == -1);
+  // the mapping form writes programs as programs
+  r.act("modeLayout"); layout::add(s, {defaultControl(ControlType::Button)}, {500, 400}); wait(); const auto btn = s.controls().value(0); r.act("modeEdit"); s.selectControls({btn}); wait(); Mapping m; m.strip = id; m.param = StripParam::Program; m.step = 1; s.edit("map", [&] { s.node().mappings[btn.toStdString()] = {m}; }); wait(); s.selectControls({btn}); wait();
+  auto* pn = r.w.inspector->mapping; auto* hi = pn->findChild<QSpinBox*>("map:Highest value"); auto* st = pn->findChild<QComboBox*>("map:step"); CHECK(hi && hi->value() == 128 && st && st->currentIndex() == 1); if (hi) { hi->setValue(11); wait(); CHECK(std::lround(s.node().mappings[btn.toStdString()][0].max * 127) == 10); }
+  // the ruler counts bars
+  auto shot = [&](double bar) { ScreenControl c = defaultControl(ControlType::Waveform); c.x = c.y = 0; ControlView v; v.color = theme::accent; v.textColor = theme::text; v.length = 95; v.bar = bar; v.pos = .25; QImage im(int(c.w), int(c.h), QImage::Format_RGB32); im.fill(Qt::black); QPainter p(&im); paintControl(p, c, v); return im; }; const auto x = shot(2), y = shot(0); CHECK(x != y); if (qEnvironmentVariableIsSet("SHOTS")) { x.save(qEnvironmentVariable("SHOTS") + "/r6-bars.png"); y.save(qEnvironmentVariable("SHOTS") + "/r6-time.png"); }
+  shot(1e-4); QTemporaryDir d; QString e; CHECK(s.save(d.filePath("Six.concert"), &e)); CHECK(s.open(d.filePath("Six.concert"), &e)); bool kept = false; std::function<void(Node&)> walk = [&](Node& n) { for (auto& [_, v] : n.mappings) for (auto& k : v) kept |= k.param == StripParam::Program && k.step == 1 && std::lround(k.max * 127) == 10; for (auto& c : n.children) walk(*c); }; walk(s.root()); CHECK(kept);
+}
 static void stage() {
   Rig r("Keyboard Rig", true); auto* st = r.w.stage; r.act("modePerform"); CHECK(!r.w.patches->isVisible() && st->isVisible()); const auto kid = r.ctl(ControlType::Keyboard)->uid; const QRectF k = st->screenRect(q(kid)); const QPointF p(k.center().x(), k.bottom() - 8);
   mouse(st, QEvent::MouseButtonPress, p); CHECK(until([&] { return !r.s.engine.heldNotes(kid).empty(); })); float pk[2] = {}; CHECK(until([&] { r.s.engine.masterMeter(pk); return pk[0] > .001f; })); mouse(st, QEvent::MouseButtonRelease, p); CHECK(until([&] { return r.s.engine.heldNotes(kid).empty(); }));
@@ -194,7 +209,7 @@ static void windows() {
   std::map<QString, QString> used; for (auto* a : r.w.shortcuts->actions()) for (auto& k : a->shortcuts()) { auto& o = used[k.toString()]; if (!o.isEmpty()) { ++fails; std::printf("same key: %s %s\n", qPrintable(o), qPrintable(a->objectName())); } o = a->objectName(); } auto* np = r.w.action("newPatch"); CHECK(r.w.shortcuts->assign(np, QKeySequence("Ctrl+J")) && np->shortcut() == QKeySequence("Ctrl+J"));
 }
 int main(int argc, char** argv) {
-  static const std::vector<std::pair<const char*, void (*)()>> groups{{"patches", patchList}, {"round1", round1}, {"round2", round2}, {"round3", round3}, {"round4", round4}, {"round5", round5}, {"stage", stage}, {"layout", layoutMode}, {"strips", strips}, {"inspectors", inspectors}, {"files", files}, {"windows", windows}};
+  static const std::vector<std::pair<const char*, void (*)()>> groups{{"patches", patchList}, {"round1", round1}, {"round2", round2}, {"round3", round3}, {"round4", round4}, {"round5", round5}, {"round6", round6}, {"stage", stage}, {"layout", layoutMode}, {"strips", strips}, {"inspectors", inspectors}, {"files", files}, {"windows", windows}};
   qputenv("QT_QPA_PLATFORM", "offscreen"); QTemporaryDir home; for (auto [k, v] : {std::pair{"XDG_CONFIG_HOME", "/c"}, {"XDG_DATA_HOME", "/d"}}) { QDir().mkpath(home.path() + v); qputenv(k, (home.path() + v).toUtf8()); }
   QApplication app(argc, argv); app.setOrganizationName("OpenStage"); app.setApplicationName("OpenStage"); QSettings::setDefaultFormat(QSettings::IniFormat); app.setQuitOnLastWindowClosed(false);
   if (argc < 2) { std::vector<std::unique_ptr<QProcess>> ps; for (auto& g : groups) { ps.push_back(std::make_unique<QProcess>()); ps.back()->setProcessChannelMode(QProcess::ForwardedChannels); ps.back()->start(app.applicationFilePath(), {g.first}); }

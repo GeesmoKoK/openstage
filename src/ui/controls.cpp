@@ -201,7 +201,14 @@ void paintControl(QPainter& p, const ScreenControl& c, const ControlView& v) {
       label(p, r.adjusted(12, 0, -12, 0), v.text, v.textColor, std::min(22., c.h * 0.5), Qt::AlignRight | Qt::AlignVCenter); break;
     case ControlType::Waveform: {
       p.fillRect(r, stage); const double ruler = c.hideRuler ? 0 : std::min(22., c.h * 0.16); const QRectF a = r.adjusted(0, ruler, 0, 0);
-      p.setPen(pen(track, 1.5)); if (ruler > 0) for (int i = 0; i <= 32; ++i) { const double x = r.left() + r.width() * i / 32; p.drawLine(QPointF(x, r.top() + (i % 4 ? ruler * .6 : 0)), QPointF(x, r.top() + ruler)); }
+      p.setPen(pen(track, 1.5));
+      if (ruler > 0 && v.length > 0) {   // bars when the file follows the concert, else time; at the right what is left
+        const bool bars = v.bar > 0; const double n = v.length / (bars ? v.bar : 1), px = ruler * .72, least = px * 4; double step = 1;
+        if (bars) while (step * r.width() / n < least) step *= 2; else for (double k : {1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600}) if ((step = k) * r.width() / n >= least) break;
+        auto clock = [](double s) { const int k = int(s); return QString("%1:%2").arg(k / 60).arg(k % 60, 2, 10, QChar('0')); };
+        for (double k = 0; k < n; k += step) { const double x = r.left() + r.width() * k / n; p.setPen(pen(track, 1.5)); p.drawLine(QPointF(x, r.top()), QPointF(x, r.top() + ruler)); if (x + least < r.right() - px * 3.4) label(p, {x + 3, r.top(), least - 4, ruler}, bars ? QString::number(int(k) + 1) : clock(k), dim, px, Qt::AlignLeft | Qt::AlignVCenter); }
+        label(p, {r.right() - px * 3.4, r.top(), px * 3.4 - 3, ruler}, "-" + clock(std::ceil(v.length * (1 - v.pos))), text, px, Qt::AlignRight | Qt::AlignVCenter);
+      } else if (ruler > 0) for (int i = 0; i <= 32; ++i) { const double x = r.left() + r.width() * i / 32; p.drawLine(QPointF(x, r.top() + (i % 4 ? ruler * .6 : 0)), QPointF(x, r.top() + ruler)); }
       if (v.peaks) { const auto& k = *v.peaks; const double w = a.width() / k.size(); for (size_t i = 0; i < k.size(); ++i) { const double h = std::max(1., a.height() * 0.46 * k[i]); p.fillRect(QRectF(a.left() + i * w, a.center().y() - h, std::max(.8, w * .7), 2 * h), double(i) / k.size() < v.pos ? col : QColor(0x55, 0x66, 0x60)); } }
       else label(p, a, v.text.isEmpty() ? QObject::tr("No playback file") : v.text, dim, std::min(20., c.h * 0.14));
       for (double m : v.marks) p.fillRect(QRectF(r.left() + m * r.width() - 1, r.top(), 2, r.height()), on);
