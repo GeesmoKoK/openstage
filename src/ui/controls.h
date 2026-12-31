@@ -23,6 +23,10 @@ int firstRow(const ScreenControl&, const std::vector<ControlView::Item>&);
 QRectF rowRect(const ScreenControl&, int row, bool leftColumn);
 ScreenControl defaultControl(ControlType);            // size and options of a new control
 bool isMomentary(const ScreenControl&);
+QPixmap picture(const std::string& file);              // of a PDF, its page now
+int pdfPages(const std::string& file);                // 0 = not a PDF that can be shown
+int& pdfPage(const std::string& file);                // from 0
+QString pictureFilter();                              // for file dialogs
 std::shared_ptr<const std::vector<float>> filePeaks(const std::string& file);   // null until read in the background
 
 }  // namespace osg::ui

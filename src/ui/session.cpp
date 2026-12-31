@@ -1,4 +1,5 @@
 #include "session.h"
+#include "look.h"
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
@@ -319,7 +320,7 @@ void Session::openMidi() {
 QStringList Session::midiInputs() const { return inputs_; }
 QStringList Session::midiOutputs() const { return outputs_; }
 void Session::loadSettings() {
-  QSettings s; auto& e = engine.settings();
+  QSettings s; auto& e = engine.settings(); e.programBase = counting().programs;
   e.onPatch = OnPatch(s.value("live/onPatch", int(OnPatch::Keep)).toInt()); e.hwMove = HwMove(s.value("live/hwMove", int(HwMove::Jump)).toInt());
   e.silencePreviousSec = s.value("live/silence", 8.0).toDouble(); e.tuningCents = s.value("live/tuning", 0.0).toDouble();
   e.countIn = s.value("record/countIn", false).toBool(); e.recordBits = s.value("record/bits", 24).toInt();
@@ -344,7 +345,7 @@ QString actionName(Action a) {
     case Action::Play: return T("Play"); case Action::Stop: return T("Stop"); case Action::Continue: return T("Continue"); case Action::ComparePatch: return T("Compare with saved patch");
     case Action::CurrentTime: return T("Time of day"); case Action::SmartTab: return T("Smart control page"); case Action::LinkPeers: return T("Link: peers"); case Action::LinkQuantum: return T("Link: quantum");
     case Action::OctaveUp: return T("All strips octave up"); case Action::OctaveDown: return T("All strips octave down"); case Action::ShowPlugin: return T("Show plug-in window");
-    case Action::ImagePage: return T("Image page"); case Action::Tempo: return T("Tempo"); default: return T("None");
+    case Action::ImagePage: return T("Page of the PDF"); case Action::NextPage: return T("Next page"); case Action::PrevPage: return T("Previous page"); case Action::Tempo: return T("Tempo"); default: return T("None");
   }
 }
 QString paramName(StripParam p) {

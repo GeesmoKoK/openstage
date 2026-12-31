@@ -157,10 +157,13 @@ LibraryView::LibraryView(Session& s, QWidget* parent) : QWidget(parent), s_(s) {
   tree = new QTreeWidget; tree->setHeaderHidden(true); tree->setAccessibleName(tr("Sounds")); tree->setIndentation(14);
   setWhatsThis(tr("Double click loads a sound into the selected patch. Patches you save here appear under My patches."));
   auto* row = new QHBoxLayout; auto* load1 = new QPushButton(tr("Load")); auto* add = new QPushButton(tr("Add as patch")); auto* keep = new QPushButton(tr("Save patch..."));
-  for (auto* b : {load1, add, keep}) { b->setFocusPolicy(Qt::TabFocus); row->addWidget(b); }
+  auto* one = new QPushButton(tr("Load into strip")); one->setObjectName("loadStrip"); one->setWhatsThis(tr("Gives the selected strip the plug-ins of the sound. The other strips, and the keys, level and output of this one, stay as they are."));
+  for (auto* b : {load1, one, add, keep}) { b->setFocusPolicy(Qt::TabFocus); row->addWidget(b); }
   row->addStretch(); v->addWidget(find_); v->addWidget(tree, 1); v->addLayout(row);
   connect(tree, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem* i) { load(i, false); });
   connect(load1, &QPushButton::clicked, this, [this] { load(tree->currentItem(), false); });
+  connect(one, &QPushButton::clicked, this, [this] { loadStrip(tree->currentItem()); });
+  auto can = [this, one] { auto* x = s_.strip(); one->setEnabled(x && (x->type == StripType::Instrument || x->type == StripType::Audio || x->type == StripType::Aux)); }; connect(&s, &Session::selectionChanged, this, can); can();
   connect(add, &QPushButton::clicked, this, [this] { load(tree->currentItem(), true); });
   connect(keep, &QPushButton::clicked, this, [this] {
     auto* in = new QInputDialog(window()); in->setAttribute(Qt::WA_DeleteOnClose); in->setWindowTitle(tr("Save patch")); in->setLabelText(tr("Name in your library:")); in->setTextValue(q(s_.node().name));
@@ -187,12 +190,14 @@ void LibraryView::refresh() {
   }
   mine->setExpanded(true);
 }
+static std::unique_ptr<Node> sound(QTreeWidgetItem* i) {
+  if (!i || i->childCount() || !i->parent()) return nullptr;
+  std::string err;
+  if (const QString f = i->data(0, Qt::UserRole + 1).toString(); !f.isEmpty()) { auto r = readPatch(f.toStdString(), &err); return r ? cloneNode(*r, true) : nullptr; }
+  return i->data(0, Qt::UserRole).isValid() ? makeSound(i->data(0, Qt::UserRole).toInt()) : nullptr;
+}
 bool LibraryView::load(QTreeWidgetItem* i, bool asNew) {
-  if (!i || i->childCount() || !i->parent()) return false;
-  std::unique_ptr<Node> n; std::string err;
-  if (const QString f = i->data(0, Qt::UserRole + 1).toString(); !f.isEmpty()) { if (auto r = readPatch(f.toStdString(), &err)) n = cloneNode(*r, true); }
-  else if (i->data(0, Qt::UserRole).isValid()) n = makeSound(i->data(0, Qt::UserRole).toInt());
-  if (!n) return false;
+  auto n = sound(i); if (!n) return false;
   Node& at = s_.node(); std::string added;
   if (asNew || at.kind != Node::Patch || n->kind != Node::Patch) {
     added = n->uid;
@@ -214,16 +219,28 @@ bool LibraryView::load(QTreeWidgetItem* i, bool asNew) {
   }
   return true;
 }
-bool LibraryView::saveCurrent(const QString& name, QString* error) {
+bool LibraryView::loadStrip(QTreeWidgetItem* i) {
+  auto* to = s_.strip(); if (!to || (to->type != StripType::Instrument && to->type != StripType::Audio && to->type != StripType::Aux)) return false;
+  const auto n = sound(i); if (!n) return false;
+  Strip* from = nullptr; for (auto& x : n->strips) if (x->type == to->type) { from = x.get(); break; }
+  if (!from) return false;
+  const std::string id = to->uid;
+  s_.edit(tr("Load %1").arg(q(n->name)), [&] {
+    std::function<void(Node&)> walk = [&](Node& k) { for (auto& [_, v] : k.mappings) std::erase_if(v, [&](auto& m) { return m.kind == Mapping::Plugin && m.strip == id; }); for (auto& c : k.children) walk(*c); }; walk(s_.root());
+    auto* t = findStrip(s_.root(), id); t->aliasOf.clear(); t->instrument = from->instrument; t->midiFx = from->midiFx; t->audioFx = from->audioFx; t->icon = from->icon; t->name = n->strips.size() == 1 ? n->name : from->name;
+  });
+  return true;
+}
+bool LibraryView::saveCurrent(const QString& name, QString* error) { s_.captureStates(); const bool ok = saveSound(s_.node(), name, error); refresh(); return ok; }
+bool saveSound(const Node& n, const QString& name, QString* error) {
+  auto tr = [](const char* t) { return LibraryView::tr(t); };
   QString clean = name.trimmed(); clean.remove(QRegularExpression("[/\\\\:*?\"<>|]"));
   if (clean.isEmpty() || clean.startsWith('.')) { if (error) *error = tr("Give the patch a name."); return false; }
-  s_.captureStates();
   const QString base = userPatchDir() + "/" + clean; QString file = base + ".patch";
   for (int i = 2; QFileInfo::exists(file); ++i) file = base + QString(" %1.patch").arg(i);   // an older sound is never replaced
   std::string err;
-  const bool ok = writePatch(s_.node(), file.toStdString(), &err);
+  const bool ok = writePatch(n, file.toStdString(), &err);
   if (!ok && error) *error = q(err);
-  refresh();
   return ok;
 }
 

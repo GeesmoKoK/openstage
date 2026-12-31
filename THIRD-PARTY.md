@@ -3,6 +3,7 @@
 | Component | Licence | Use |
 |---|---|---|
 | [Qt 6](https://www.qt.io) | LGPL-3.0 | Program framework, shipped as separate shared libraries that you may replace. Source: https://download.qt.io |
+| [Qt PDF](https://doc.qt.io/qt-6/qtpdf-index.html) with PDFium | LGPL-3.0; PDFium: BSD-3-Clause and Apache-2.0 | Pages of PDF files on the stage |
 | [VST 3 SDK](https://github.com/steinbergmedia/vst3sdk) 3.8.1 | MIT (`third_party/vst3sdk/LICENSE.txt`) | Hosting of plug-ins |
 | [RtAudio](https://github.com/thestk/rtaudio) 6.0.1 | MIT (`third_party/RtAudio/LICENSE`) | Audio devices. Included without the files of the ASIO SDK |
 | [RtMidi](https://github.com/thestk/rtmidi) | MIT (`third_party/RtMidi/LICENSE`) | MIDI devices |

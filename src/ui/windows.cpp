@@ -68,7 +68,7 @@ class MidiMonitor::Filter : public QSortFilterProxyModel {
   bool filterAcceptsRow(int r, const QModelIndex& p) const override { static const int st[] = {0, 0x90, 0xb0, 0xe0, 0xd0, 0xc0, 0xf0}; const auto i = sourceModel()->index(r, 0, p); const int s = i.data(Qt::UserRole).toInt(); if (kind && s != st[kind] && !(kind == 1 && s == 0x80) && !(kind == 4 && s == 0xa0)) return false; if (text.isEmpty()) return true; for (int c = 1; c < 5; ++c) if (i.siblingAtColumn(c).data().toString().contains(text, Qt::CaseInsensitive)) return true; return false; }
 };
 QString MidiMonitor::describe(const MidiIn& m) {
-  switch (m.status & 0xf0) { case 0x80: return tr("Key up %1, speed %2").arg(noteName(m.d1)).arg(m.d2); case 0x90: return m.d2 ? tr("Key down %1, velocity %2").arg(noteName(m.d1)).arg(m.d2) : tr("Key up %1").arg(noteName(m.d1)); case 0xa0: return tr("Key pressure %1: %2").arg(noteName(m.d1)).arg(m.d2); case 0xb0: return tr("Controller %1: %2").arg(m.d1).arg(m.d2); case 0xc0: return tr("Program %1").arg(m.d1 + 1); case 0xd0: return tr("Channel pressure: %1").arg(m.d1); case 0xe0: return tr("Pitch bend: %1").arg((m.d1 | m.d2 << 7) - 8192);
+  switch (m.status & 0xf0) { case 0x80: return tr("Key up %1, speed %2").arg(noteName(m.d1)).arg(m.d2); case 0x90: return m.d2 ? tr("Key down %1, velocity %2").arg(noteName(m.d1)).arg(m.d2) : tr("Key up %1").arg(noteName(m.d1)); case 0xa0: return tr("Key pressure %1: %2").arg(noteName(m.d1)).arg(m.d2); case 0xb0: return tr("Controller %1: %2").arg(m.d1).arg(m.d2); case 0xc0: return tr("Program %1").arg(m.d1 + counting().programs); case 0xd0: return tr("Channel pressure: %1").arg(m.d1); case 0xe0: return tr("Pitch bend: %1").arg((m.d1 | m.d2 << 7) - 8192);
     default: return m.status == 0xf8 ? tr("Clock") : m.status == 0xfa ? tr("Start") : m.status == 0xfb ? tr("Continue") : m.status == 0xfc ? tr("Stop") : tr("System"); }
 }
 MidiMonitor::MidiMonitor(Session& s, QWidget* parent) : QWidget(parent, Qt::Window), s_(s) {
@@ -107,7 +107,7 @@ void AssignmentTable::fill() {
   const auto path = s_.nodePath(); const int at = table->verticalScrollBar()->value(); table->setRowCount(0); rows_.clear();
   for (auto& c : s_.layout().controls) {
     Node* from = nullptr; const auto* maps = effectiveMappings(path, c.uid, &from); const auto& a = c.hw; if (a.type == Assignment::None && (!maps || maps->empty())) continue;
-    const QString what[] = {QString(), tr("Controller %1").arg(a.number), c.type == ControlType::Keyboard ? tr("All keys") : tr("Key %1").arg(noteName(a.number)), tr("Pitch bend"), tr("Aftertouch"), tr("Program %1").arg(a.number + 1)};
+    const QString what[] = {QString(), tr("Controller %1").arg(a.number), c.type == ControlType::Keyboard ? tr("All keys") : tr("Key %1").arg(noteName(a.number)), tr("Pitch bend"), tr("Aftertouch"), tr("Program %1").arg(a.number + counting().programs)};
     const QString hw = a.type == Assignment::None ? tr("Not assigned") : tr("%1, %2, %3").arg(what[int(a.type)], a.device.empty() ? tr("all devices") : q(a.device), a.channel ? tr("channel %1").arg(a.channel) : tr("all channels"));
     for (size_t k = 0; k < std::max<size_t>(1, maps ? maps->size() : 0); ++k) {
       const int r = table->rowCount(); table->insertRow(r); const bool is = maps && k < maps->size(); const QString cells[] = {{}, hw, q(c.name), is ? s_.mappingName((*maps)[k]) : tr("Not mapped"), is && from ? q(from->name) : QString()};
@@ -152,7 +152,11 @@ void SettingsDialog::audioPage() {
 void SettingsDialog::midiPage() {
   auto* w = new QWidget; auto* v = new QVBoxLayout(w); v->setContentsMargins(16, 14, 16, 14); v->addWidget(new QLabel(tr("Devices to listen to"))); auto* l = new QListWidget; l->setAccessibleName(tr("MIDI inputs")); v->addWidget(l, 1); auto off = QSettings().value("midi/disabled").toStringList(); auto names = s_.midiInputs(); for (auto& o : off) if (!names.contains(o)) names << o;
   for (auto& n : names) { auto* i = new QListWidgetItem(n, l); i->setFlags(i->flags() | Qt::ItemIsUserCheckable); i->setCheckState(off.contains(n) ? Qt::Unchecked : Qt::Checked); } if (names.isEmpty()) { auto* i = new QListWidgetItem(tr("No MIDI device is connected."), l); i->setFlags(Qt::NoItemFlags); }
-  connect(l, &QListWidget::itemChanged, this, [l] { QStringList no; for (int i = 0; i < l->count(); ++i) if (l->item(i)->checkState() == Qt::Unchecked) no << l->item(i)->text(); QSettings().setValue("midi/disabled", no); }); auto* t = new QLabel(tr("A device plugged in later is found within a few seconds.")); t->setProperty("role", "dim"); v->addWidget(t); tabs->addTab(w, tr("MIDI"));
+  connect(l, &QListWidget::itemChanged, this, [l] { QStringList no; for (int i = 0; i < l->count(); ++i) if (l->item(i)->checkState() == Qt::Unchecked) no << l->item(i)->text(); QSettings().setValue("midi/disabled", no); }); auto* t = new QLabel(tr("A device plugged in later is found within a few seconds.")); t->setProperty("role", "dim"); v->addWidget(t);
+  auto* f = new QFormLayout; v->addLayout(f); auto pick = [&](const QString& name, const QString& id, const QStringList& items, int now, std::function<void(int)> set) { auto* c = new QComboBox; c->addItems(items); c->setCurrentIndex(now); c->setAccessibleName(name); c->setObjectName(id); f->addRow(name, c); connect(c, &QComboBox::activated, this, [this, set](int i) { set(i); emit s_.changed(); }); };
+  pick(tr("Middle C is written"), "middleC", {"C3", "C4"}, counting().middleC - 3, [](int i) { counting().middleC = 3 + i; QSettings().setValue("midi/middleC", 3 + i); });
+  pick(tr("Programs are counted"), "programs", {tr("From 0 to 127"), tr("From 1 to 128")}, counting().programs, [this](int i) { counting().programs = s_.engine.settings().programBase = i; QSettings().setValue("midi/programs", i); });
+  tabs->addTab(w, tr("MIDI"));
 }
 void showAbout(QWidget* parent) {
   auto* m = new QMessageBox(parent); m->setAttribute(Qt::WA_DeleteOnClose); m->setWindowTitle(QObject::tr("About OpenStage")); QPixmap px(64, 64); px.fill(Qt::transparent); { QPainter p(&px); drawIcon(p, "stage", {2, 2, 60, 60}, accent); } m->setIconPixmap(px);

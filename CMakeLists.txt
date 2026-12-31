@@ -13,6 +13,7 @@ endif()
 option(OPENSTAGE_DEPLOY "Make 'cmake --install' copy Qt next to the program (release packages)" OFF)
 enable_testing()
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Qml)
+find_package(Qt6 QUIET OPTIONAL_COMPONENTS Pdf)   # pages of PDF files on the stage; without it a background shows pictures only
 find_package(ZLIB REQUIRED)
 set(SONORA_INCLUDE_DIR ${CMAKE_SOURCE_DIR}/engine/include)
 add_subdirectory(engine/dsp)
@@ -24,6 +25,10 @@ file(GLOB_RECURSE OSG_SRC CONFIGURE_DEPENDS src/model/*.cpp src/format/*.cpp src
 add_library(tram_lib STATIC ${OSG_SRC})   # the name src/audio links to
 target_include_directories(tram_lib PUBLIC src engine/include engine/dsp/include third_party/json/single_include)
 target_link_libraries(tram_lib PUBLIC osg_media Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Qml ZLIB::ZLIB "$<LINK_LIBRARY:WHOLE_ARCHIVE,sonora_dsp>")
+if(TARGET Qt6::Pdf)
+  target_link_libraries(tram_lib PUBLIC Qt6::Pdf)
+  target_compile_definitions(tram_lib PUBLIC OPENSTAGE_PDF)
+endif()
 add_subdirectory(src/audio)
 if(EXISTS ${CMAKE_SOURCE_DIR}/src/main.cpp)
   qt_add_executable(openstage src/main.cpp)

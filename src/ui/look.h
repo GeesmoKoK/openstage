@@ -18,7 +18,9 @@ QStringList swatchNames();
 QStringList stripIcons();                 // names a strip or patch can use
 void drawIcon(QPainter&, const QString& name, const QRectF&, const QColor&);
 QIcon icon(const QString& name, const QColor& = theme::text, const QColor& on = theme::accent);
-QString noteName(int note);               // C3 = 60
+struct Counting { int middleC = 3, programs = 1; };   // how note 60 and the first program are written
+Counting& counting();                     // from the settings
+QString noteName(int note);               // C3 = 60, or C4
 QString dbText(float gain);
 
 // A knob or fader as a line figure. Drag, wheel, arrows; Shift = fine; Alt+click or double click = reset.

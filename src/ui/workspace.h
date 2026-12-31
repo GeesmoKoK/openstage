@@ -19,6 +19,8 @@ class Workspace : public QWidget {
   QRectF screenRect(const QString& control) const;     // tests, tool tips
   QString controlAt(const QPointF& layoutPos) const;
   ControlView view(const ScreenControl&) const;
+  std::vector<std::string> pdfs() const;
+  void turnPages(int by, float to);                    // by pages, or with 0 to a place from 0 to 1
   static QMimeData* mimeFor(const std::vector<ScreenControl>&);
   QSize sizeHint() const override { return {800, 500}; }
  signals:

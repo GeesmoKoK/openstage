@@ -1,4 +1,7 @@
 #include "strips.h"
+#include "library.h"
+#include <QInputDialog>
+#include <QMessageBox>
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
@@ -157,6 +160,10 @@ class Column : public QWidget {
   void contextMenuEvent(QContextMenuEvent* e) override {
     s_.selectStrip(uid_); auto* m = new QMenu(this); m->setAttribute(Qt::WA_DeleteOnClose);
     m->addAction(QObject::tr("Copy strip"), v_, [v = v_] { v->copySelected(); }); m->addAction(QObject::tr("Paste strip"), v_, [v = v_] { v->paste(); })->setEnabled(bool(stripClip)); m->addAction(QObject::tr("Duplicate"), v_, [v = v_] { v->duplicateSelected(); });
+    m->addAction(QObject::tr("Save strip as a sound..."), v_, [this] {
+      auto* in = new QInputDialog(window()); in->setAttribute(Qt::WA_DeleteOnClose); in->setWindowTitle(QObject::tr("Save strip")); in->setLabelText(QObject::tr("Name in your library:")); in->setTextValue(q(s_.strip()->name));
+      QObject::connect(in, &QInputDialog::textValueSelected, v_, [v = v_, &s = s_, id = uid_](const QString& n) { s.captureStates(); auto* x = findStrip(s.root(), id); if (!x) return; Node one; one.uid = newUid(); one.name = n.trimmed().toStdString(); one.icon = x->icon; one.strips.push_back(cloneStrip(*x, true)); QString e;
+        if (!saveSound(one, n, &e)) { auto* m = new QMessageBox(QMessageBox::Warning, QObject::tr("Save strip"), e, QMessageBox::Ok, v->window()); m->setAttribute(Qt::WA_DeleteOnClose); m->open(); } for (auto* l : v->window()->findChildren<LibraryView*>()) l->refresh(); }); in->open(); });
     m->addSeparator(); m->addAction(QObject::tr("Delete strip"), v_, [v = v_] { v->removeSelected(); }); m->popup(e->globalPos());
   }
   void dragEnterEvent(QDragEnterEvent* e) override { if (e->mimeData()->hasFormat(kStripMime)) e->acceptProposedAction(); }

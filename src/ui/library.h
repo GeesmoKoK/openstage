@@ -12,6 +12,7 @@ struct FactorySound { QString category, name; };
 const std::vector<FactorySound>& factorySounds();
 std::unique_ptr<Node> makeSound(int index);
 QString userPatchDir();
+bool saveSound(const Node&, const QString& name, QString* error);   // into My patches
 
 // Load on double click: the strips of the selected patch are replaced; the second button adds a new patch.
 class LibraryView : public QWidget {
@@ -20,6 +21,7 @@ class LibraryView : public QWidget {
   explicit LibraryView(Session&, QWidget* parent = nullptr);
   bool load(QTreeWidgetItem*, bool asNew);
   bool saveCurrent(const QString& name, QString* error);
+  bool loadStrip(QTreeWidgetItem*);                    // only into the selected strip: its plug-ins, name and figure
   void refresh();
   QTreeWidget* tree;
  private:

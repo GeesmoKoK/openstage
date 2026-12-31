@@ -33,6 +33,15 @@ QString Workspace::controlAt(const QPointF& p) const {
   return {};
 }
 
+std::vector<std::string> Workspace::pdfs() const {   // on the stage now, in layout order
+  std::vector<std::string> out; const auto path = s_.nodePath();
+  for (auto& c : s_.layout().controls) if (c.type == ControlType::Background) {
+    std::string f = c.image; for (auto* n : path) if (auto i = n->attributes.find(c.uid); i != n->attributes.end() && (n == path.front() || i->second.overrides) && !i->second.image.empty()) f = i->second.image;
+    if (pdfPages(f) > 0 && std::find(out.begin(), out.end(), f) == out.end()) out.push_back(f);
+  }
+  return out;
+}
+void Workspace::turnPages(int by, float to) { for (auto& f : pdfs()) { const int last = pdfPages(f) - 1; pdfPage(f) = std::clamp(by ? pdfPage(f) + by : int(std::lround(to * float(last))), 0, last); } update(); }   // ponytail: all PDFs turn together; an object number in Mapping::index if somebody needs two
 ControlView Workspace::view(const ScreenControl& c) const {
   ControlView v; const auto path = s_.nodePath(); const auto& e = s_.engine;
   v.color = c.color ? swatch(c.color) : accent; v.textColor = c.textColor ? swatch(c.textColor) : text;
@@ -49,10 +58,11 @@ ControlView Workspace::view(const ScreenControl& c) const {
   const auto* maps = effectiveMappings(path, c.uid); const Mapping* m = maps && !maps->empty() ? &maps->front() : nullptr;
   v.mapped = m;
   v.value = e.controlValue(c.uid); v.text = c.type == ControlType::Smart && !m ? QString() : q(e.controlText(c.uid));
+  if (m && m->kind == Mapping::DoAction && m->action == Action::ImagePage) for (auto& f : pdfs()) { const int n = pdfPages(f); v.value = n > 1 ? float(pdfPage(f)) / float(n - 1) : 0; v.text = tr("Page %1 of %2").arg(pdfPage(f) + 1).arg(n); break; }
   if (!named) { const QString target = q(e.controlTarget(c.uid)); v.label = !target.isEmpty() ? target : m ? s_.mappingName(*m) : q(c.name); }
   switch (c.type) {
     case ControlType::Text: v.text = words; break;
-    case ControlType::Background: if (!image.empty()) { static std::map<std::string, QPixmap> cache; auto [i, fresh] = cache.try_emplace(image); if (fresh) i->second = QPixmap(q(image)); v.image = i->second; } break;
+    case ControlType::Background: if (!image.empty()) { v.image = picture(image); } break;
     case ControlType::MidiActivity: v.value = s_.now() - s_.lastMidi < 150; v.color = on; break;
     case ControlType::Smart:
       if (m && m->kind == Mapping::DoAction) v.toggle = true;
@@ -80,6 +90,10 @@ ControlView Workspace::view(const ScreenControl& c) const {
       break;
     case ControlType::Selector: {
       const std::string now = e.currentPatch(); int n = 0;
+      if (m && m->kind == Mapping::DoAction && m->action == Action::ImagePage) {   // a table of contents for the PDF
+        for (auto& f : pdfs()) { const int all = pdfPages(f); for (int i = 0; i < all; ++i) v.items.push_back({tr("Page %1").arg(i + 1), QString::number(i + 1), v.color, "@" + std::to_string(all > 1 ? double(i) / (all - 1) : 0), i == pdfPage(f), false}); break; }
+        break;
+      }
       if (c.markers && m && m->kind == Mapping::Plugin) {
         const auto i = e.playback(m->strip, m->slot);
         for (auto& k : i.markers) v.items.push_back({q(k.first), QString::number(++n), v.color, "@" + std::to_string(k.second / std::max(1e-9, i.length)), i.position >= k.second && (n == int(i.markers.size()) || i.position < i.markers[n].second), false});
@@ -91,7 +105,7 @@ ControlView Workspace::view(const ScreenControl& c) const {
         const int col = k.color ? k.color : inherited; const bool inSet = k.kind == Node::Set && &k == set;
         if (k.kind == Node::Set) (c.dualColumn ? v.sets : v.items).push_back({q(k.name), {}, swatch(col), k.uid, c.dualColumn && inSet, true});
         if (k.kind == Node::Set && !c.dualColumn && !c.viewSets) v.items.pop_back();
-        if (k.kind == Node::Patch) { ++n; v.items.push_back({q(k.name), QString::number(k.hasProgram ? k.program + 1 : n), swatch(col), k.uid, k.uid == now, false}); }
+        if (k.kind == Node::Patch) { ++n; v.items.push_back({q(k.name), QString::number(k.hasProgram ? k.program + counting().programs : n), swatch(col), k.uid, k.uid == now, false}); }
         for (auto& ch : k.children) { if (c.dualColumn && k.kind == Node::Set && !inSet) { if (!ch->skip) ++n; continue; } walk(*ch, col); }
       };
       walk(s_.root(), 0); break;

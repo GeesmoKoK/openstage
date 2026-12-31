@@ -29,7 +29,8 @@ void MappingBrowser::fill() {
   auto branch = [&](auto* parent, const QString& t, const QString& ic) { auto* i = new QTreeWidgetItem(parent, {t}); i->setIcon(0, icon(ic, dim)); return i; };
   auto leaf = [&](QTreeWidgetItem* p, const QString& t, const Mapping& m) { auto* i = new QTreeWidgetItem(p, {t}); i->setData(0, kMapRole, QVariant::fromValue(m)); };
   auto* acts = branch(tree, tr("Actions"), "click");
-  for (int a = 1; a < int(Action::Count); ++a) { Mapping m; m.kind = Mapping::DoAction; m.action = Action(a); leaf(acts, actionName(m.action), m); }
+  for (int a = 1; a < int(Action::Count); ++a) { if (Action(a) == Action::SmartTab) continue;   // nothing here has pages of its own
+    Mapping m; m.kind = Mapping::DoAction; m.action = Action(a); leaf(acts, actionName(m.action), m); }
   auto* strips = branch(tree, tr("Channel strips"), "tall"); auto* plugs = branch(tree, tr("Plug-ins"), "plug");
   auto path = s_.nodePath(); std::reverse(path.begin(), path.end());
   for (auto* n : path) for (auto& st : n->strips) {

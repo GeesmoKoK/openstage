@@ -174,7 +174,7 @@ struct MOut { int16_t port; uint8_t n, b[3]; };
 struct Pair { float l, r; };
 
 bool isToggle(Action a) { return a == Action::Tuner || a == Action::MasterMute || a == Action::Metronome || a == Action::Record || a == Action::PlayStop || a == Action::ComparePatch; }
-bool isValue(Action a) { return a == Action::MasterTuning || a == Action::Tempo || a == Action::CurrentProgram || a == Action::LinkQuantum || a == Action::SmartTab; }
+bool isValue(Action a) { return a == Action::MasterTuning || a == Action::Tempo || a == Action::CurrentProgram || a == Action::LinkQuantum || a == Action::SmartTab || a == Action::ImagePage; }
 }  // namespace
 
 struct LiveEngine::Impl : AudioCallback {
@@ -1058,7 +1058,7 @@ struct LiveEngine::Impl : AudioCallback {
       case Action::Record: record(on(recOn)); break;
       case Action::ComparePatch: compareTo(on(compare)); break;
       case Action::Panic: { In i; i.kind = In::Panic; i.t = offline ? 0 : nowNs(); evq.push(i); break; }
-      case Action::SmartTab: case Action::ShowPlugin: case Action::ImagePage: case Action::MidiDisplay: if (api.onUiAction) api.onUiAction(a, v); break;
+      case Action::SmartTab: case Action::ShowPlugin: case Action::ImagePage: case Action::NextPage: case Action::PrevPage: case Action::MidiDisplay: if (api.onUiAction) api.onUiAction(a, v); break;
       default: break;   // only shown
     }
   }
@@ -1211,7 +1211,7 @@ std::string LiveEngine::controlText(const std::string& uid) const {
       case Action::PatchName: return p.empty() ? "" : p.back()->name;
       case Action::SetName: return p.size() > 1 && p[1]->kind == Node::Set ? p[1]->name : "";
       case Action::ConcertName: return p.empty() ? "" : p[0]->name;
-      case Action::CurrentProgram: return p.empty() || !p.back()->hasProgram ? "-" : std::to_string(p.back()->program);
+      case Action::CurrentProgram: return p.empty() || !p.back()->hasProgram ? "-" : std::to_string(p.back()->program + d->set.programBase);
       case Action::Tempo: case Action::TapTempo: std::snprintf(s, sizeof s, "%.1f BPM", tempo()); return s;
       case Action::MasterTuning: std::snprintf(s, sizeof s, "%+.0f ct", d->tuneOffset); return s;
       case Action::CpuLoad: std::snprintf(s, sizeof s, "%.0f %%", cpu() * 100); return s;

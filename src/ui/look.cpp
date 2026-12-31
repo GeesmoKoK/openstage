@@ -2,6 +2,7 @@
 #include "live/live_engine.h"
 #include <QMenu>
 #include <QMouseEvent>
+#include <QSettings>
 #include <QStyle>
 #include <QWheelEvent>
 #include <cmath>
@@ -157,9 +158,10 @@ QIcon icon(const QString& name, const QColor& c, const QColor& onColor) {
   return out;
 }
 
+Counting& counting() { static Counting c{QSettings().value("midi/middleC", 3).toInt() == 4 ? 4 : 3, QSettings().value("midi/programs", 1).toInt() == 0 ? 0 : 1}; return c; }
 QString noteName(int n) {
   static const char* k[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
-  return n < 0 ? QString("-") : QString(k[n % 12]) + QString::number(n / 12 - 2);
+  return n < 0 ? QString("-") : QString(k[n % 12]) + QString::number(n / 12 - 5 + counting().middleC);
 }
 QString dbText(float g) { return g < 1e-4f ? QString("-inf") : QString::number(std::round(200 * std::log10(g)) / 10 + 0.0, 'f', 1); }
 

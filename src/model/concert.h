@@ -71,7 +71,7 @@ struct Strip {
 enum class Action {
   None, CurrentProgram, NextPatch, PrevPatch, Plus10, Minus10, NextSet, PrevSet, PatchName, SetName, ConcertName, Tuner, MasterTuning,
   MasterMute, TapTempo, Metronome, BeatClock, BeatCount, MidiDisplay, Panic, CpuLoad, Record, PlayStop, Play, Stop, Continue,
-  ComparePatch, CurrentTime, SmartTab, LinkPeers, LinkQuantum, OctaveUp, OctaveDown, ShowPlugin, ImagePage, Tempo, Count
+  ComparePatch, CurrentTime, SmartTab, LinkPeers, LinkQuantum, OctaveUp, OctaveDown, ShowPlugin, ImagePage, Tempo, NextPage, PrevPage, Count
 };
 enum class StripParam { Volume, Pan, Mute, Solo, Expression, SendLevel, MidiCc };
 

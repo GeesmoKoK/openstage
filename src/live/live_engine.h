@@ -23,6 +23,7 @@ struct ControlValue { std::string control; float value; };   // normalized 0..1,
 struct LiveSettings {
   OnPatch onPatch = OnPatch::Keep; HwMove hwMove = HwMove::Jump;
   double silencePreviousSec = 8; double tuningCents = 0; bool countIn = false; std::string recordDir; int recordBits = 24;
+  int programBase = 1;               // how the first program is written
 };
 struct TunerReading { bool valid = false; float hz = 0, cents = 0; int note = 0; };
 struct PlaybackInfo { bool valid = false; double position = 0, length = 0; std::vector<std::pair<std::string, double>> markers; std::string file; };

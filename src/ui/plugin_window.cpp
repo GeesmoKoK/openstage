@@ -209,6 +209,24 @@ void PluginWindow::build() {
     connect(run, &QPushButton::clicked, this, [this, e, sc, st] { const auto t = e->toPlainText().toStdString(); s_.edit(tr("Change script"), [&] { if (auto* y = s_.slot(st, slot_)) y->state.assign(t.begin(), t.end()); }); sc->setScript(t); });
     live_.push_back([this, sc, err] { err->setText(sc->compiling() ? tr("Reading the script...") : q(sc->error())); if (const auto t = sc->takeLog(); !t.empty()) log_->appendPlainText(q(t).trimmed()); });
   }
+  if (auto* ch = dynamic_cast<ChordApi*>(raw)) {   // learn: the key that starts it, then the notes of the chord, then the button again
+    auto* row = new QHBoxLayout; auto* learn = new QPushButton(tr("Learn a chord")); learn->setCheckable(true); learn->setObjectName("chordLearn"); auto* clear = new QPushButton(tr("Clear")); clear->setObjectName("chordClear"); auto* say = new QLabel; say->setObjectName("chordText"); say->setWordWrap(true); row->addWidget(learn); row->addWidget(clear); row->addWidget(say, 1); bv->addLayout(row);
+    struct Heard { std::vector<int> notes; uint64_t seen = 0; }; auto h = std::make_shared<Heard>(); auto proc = proc_; auto multi = [proc] { return proc->getParam(0) > .5f; };
+    auto take = [this, h] { const size_t fresh = std::min<size_t>(s_.midiTotal - h->seen, s_.midiLog.size()); h->seen = s_.midiTotal; for (auto l = s_.midiLog.end() - long(fresh); l != s_.midiLog.end(); ++l) if ((l->msg.status & 0xf0) == 0x90 && l->msg.d2 && h->notes.size() < 9 && (h->notes.empty() || std::find(h->notes.begin() + 1, h->notes.end(), l->msg.d1) == h->notes.end())) h->notes.push_back(l->msg.d1); };
+    auto keep = [this, st, proc](const QString& name, std::function<void()> fn) { auto state = [proc] { Bytes b(proc->saveState(nullptr, 0)); proc->saveState(b.data(), b.size()); return b; }; if (auto* y = s_.slot(st, slot_)) y->state = state(); s_.edit(name, [&] { fn(); if (auto* y = s_.slot(st, slot_)) y->state = state(); }); };
+    auto notes = [this, st, proc](const std::vector<int>& o) { for (int i = 0; i < 8; ++i) { const float v = i < int(o.size()) && std::abs(o[size_t(i)]) <= 36 ? float(o[size_t(i)]) : -37.f; proc->setParam(4 + i, v); if (auto* y = s_.slot(st, slot_)) y->params[4 + i] = v; } };
+    connect(learn, &QPushButton::toggled, this, [=, this](bool on) {
+      if (on) { h->notes.clear(); h->seen = s_.midiTotal; return; }
+      take(); if (h->notes.size() < 2) return; std::vector<int> o; for (size_t i = 1; i < h->notes.size(); ++i) o.push_back(h->notes[i] - h->notes[0]);
+      keep(tr("Learn a chord"), [&] { if (multi()) ch->setChord(h->notes[0], o); else notes(o); });
+    });
+    connect(clear, &QPushButton::clicked, this, [=] { keep(tr("Clear the chords"), [&] { if (multi()) for (int k = 0; k < 128; ++k) ch->setChord(k, {0}); else notes({0}); }); });
+    live_.push_back([=] {
+      QStringList l; if (learn->isChecked()) { take(); for (size_t i = 1; i < h->notes.size(); ++i) l << noteName(h->notes[i]); say->setText(h->notes.empty() ? tr("Play the key that will start the chord.") : tr("%1 starts: %2. Play the notes, then press the button again.").arg(noteName(h->notes[0]), l.join(' '))); return; }
+      if (multi()) for (int k = 0; k < 128; ++k) if (const auto c = ch->chord(k); c != std::vector<int>{0}) { QStringList n; for (int o : c) n << noteName(k + o); l << noteName(k) + ": " + n.join(' '); }
+      say->setText(l.join("   "));
+    });
+  }
   auto set = [this, st](int id, float val) { s_.setParam(st, slot_, id, val); };
   if (id_ == "sonora.eq8") { auto* g = new EqGraph(proc_, set); bv->addWidget(g); live_.push_back([g] { g->update(); }); }
   // Parameters that share a first word three times over (or a numbered word twice) make a group.

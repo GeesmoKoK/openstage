@@ -4,6 +4,10 @@
 #include <cmath>
 #include "audio_file.h"
 
+#ifdef OPENSTAGE_PDF
+#include <QPdfDocument>
+#endif
+
 namespace osg::ui {
 using namespace theme;
 namespace {
@@ -55,6 +59,28 @@ ScreenControl defaultControl(ControlType t) {
   return c;
 }
 
+static bool isPdf(const std::string& f) { return q(f).endsWith(".pdf", Qt::CaseInsensitive); }
+int& pdfPage(const std::string& file) { static std::map<std::string, int> at; return at[file]; }
+#ifdef OPENSTAGE_PDF
+static QPdfDocument* pdf(const std::string& f) {
+  static auto& open = *new std::map<std::string, QPdfDocument*>;   // never closed: the library must not outlive the program object
+  auto [i, fresh] = open.try_emplace(f); if (fresh) { auto* d = new QPdfDocument; if (d->load(q(f)) == QPdfDocument::Error::None) i->second = d; else delete d; } return i->second;
+}
+int pdfPages(const std::string& f) { auto* d = isPdf(f) ? pdf(f) : nullptr; return d ? d->pageCount() : 0; }
+QString pictureFilter() { return QObject::tr("Pictures and PDF (*.png *.jpg *.jpeg *.webp *.pdf)"); }
+#else
+int pdfPages(const std::string&) { return 0; }
+QString pictureFilter() { return QObject::tr("Pictures (*.png *.jpg *.jpeg *.webp)"); }
+#endif
+QPixmap picture(const std::string& file) {
+  static std::map<std::string, std::pair<int, QPixmap>> cache; const int page = isPdf(file) ? pdfPage(file) : 0;
+  auto [i, fresh] = cache.try_emplace(file); if (!fresh && i->second.first == page) return i->second.second;
+  i->second.first = page;
+#ifdef OPENSTAGE_PDF
+  if (pdfPages(file) > page) { auto* d = pdf(file); const QImage im = d->render(page, d->pagePointSize(page).scaled(2000, 2000, Qt::KeepAspectRatio).toSize()); QImage paper(im.size(), QImage::Format_RGB32); paper.fill(Qt::white); { QPainter p(&paper); p.drawImage(0, 0, im); } return i->second.second = QPixmap::fromImage(paper); }
+#endif
+  return i->second.second = QPixmap(q(file));
+}
 std::shared_ptr<const std::vector<float>> filePeaks(const std::string& file) {
   static QMutex mx; static std::map<std::string, std::shared_ptr<const std::vector<float>>> cache;
   if (file.empty()) return nullptr;
