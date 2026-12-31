@@ -347,25 +347,44 @@ void Session::captureStates() {
 }
 
 // ---------------------------------------------------------------- device
-bool Session::openAudio(QString* error) {
+static QStringList listed(sonora::IAudioDriver* d) { std::unique_ptr<sonora::IAudioDriver> own; if (!d) d = (own = sonora::DriverRegistry::create(Session::headless() ? "null" : "rtaudio")).get(); QStringList v; if (d) for (auto& i : d->listDevices()) v << q(i.id); return v; }
+bool Session::waits(int k) const { auto* d = engine.driver(); return d && !wanted_[k].id.isEmpty() && q(d->device(k == 1).id) != wanted_[k].id && (k == 0 || askedIn_ > 0); }
+QStringList Session::away() { QStringList v; if (waits(0) || waits(1)) { const auto here = listed(engine.driver()); for (int k = 0; k < 2; ++k) if (waits(k) && !here.contains(wanted_[k].id)) v << wanted_[k].id; } return v; }
+QString Session::audioNote() {
+  auto* d = engine.driver(); if (!d || !d->isRunning()) return {};
+  if (waits(0)) return tr("%1 is gone, the sound now comes from %2. It returns when the device does; to stay here, choose Apply in Settings, Audio.").arg(wanted_[0].name, q(d->device(false).name));
+  return waits(1) && channelsUsed(false) > 0 ? tr("The audio input %1 is not connected.").arg(wanted_[1].name) : QString();
+}
+bool Session::openAudio(QString* error) { home_[0] = home_[1] = {}; return reopenAudio(error); }
+bool Session::reopenAudio(QString* error) {
   QSettings s; sonora::AudioDeviceConfig c;
   c.inputId = s.value("audio/input").toString().toStdString(); c.outputId = s.value("audio/output").toString().toStdString();
   c.sampleRate = s.value("audio/rate", 48000).toInt(); c.bufferSize = s.value("audio/buffer", 128).toInt();
   c.inChannels = askedIn_ = std::max(s.value("audio/inputs", 2).toInt(), channelsUsed(false)); c.outChannels = askedOut_ = std::max(s.value("audio/outputs", 2).toInt(), channelsUsed(true));
-  std::string err; audioWanted_ = true;
+  std::string err; audioWanted_ = true; c.exclusive = !c.outputId.empty();
+  QStringList here; if (!home_[0].id.isEmpty() || !home_[1].id.isEmpty()) { engine.closeAudio(); here = listed(nullptr); }   // closed first: a device in use counts as listed
+  for (int k = 0; k < 2; ++k) {
+    auto& id = k ? c.inputId : c.outputId; const QString name = s.value(k ? "audio/inputName" : "audio/outputName").toString();
+    wanted_[k] = id.empty() ? home_[k] : Device{q(id), name.isEmpty() ? q(id) : name}; if (id.empty() && here.contains(home_[k].id)) id = home_[k].id.toStdString();
+  }
   const bool ok = engine.openAudio(headless() ? "null" : "rtaudio", c, &err);
   if (!ok && error) *error = err.empty() ? tr("The audio device could not be opened.") : q(err);
   audioProblem_ = ok ? QString() : err.empty() ? tr("The audio device could not be opened.") : q(err); audioRetry_ = now() + 3000;
+  absent_ = ok ? away() : QStringList(); deviceLook_ = now() + 3000;
   return ok;
 }
 void Session::watchAudio() {
   if (!audioWanted_) return;
   if (auto* d = engine.driver(); d && d->isRunning()) {   // a strip was sent to channels that are not open yet
-    if (channelsLook_) { channelsLook_ = false; if (channelsUsed(true) > askedOut_ || channelsUsed(false) > askedIn_) openAudio(nullptr); }
+    if (channelsLook_) { channelsLook_ = false; if (channelsUsed(true) > askedOut_ || channelsUsed(false) > askedIn_) reopenAudio(nullptr); }
+    // Only one that was away and is back is opened: trying again and again would break up the sound. ponytail: asks on this thread, a worker if that shows
+    if (now() >= deviceLook_ && (waits(0) || waits(1))) { deviceLook_ = now() + 3000; const auto before = absent_; absent_ = away(); if (std::any_of(before.begin(), before.end(), [&](auto& x) { return !absent_.contains(x); })) reopenAudio(nullptr); }
     return;
   }
-  if (audioProblem_.isEmpty()) { auto* d = engine.driver(); const auto e = d ? d->lastError() : std::string(); audioProblem_ = e.empty() ? tr("The audio device is gone.") : q(e); audioRetry_ = now() + 1000; }
-  else if (now() >= audioRetry_) openAudio(nullptr);
+  if (audioProblem_.isEmpty()) { auto* d = engine.driver();
+    QSettings st; for (int k = 0; k < 2 && d; ++k) if (const auto x = d->device(k == 1); !x.id.empty() && !waits(k) && st.value(k ? "audio/input" : "audio/output").toString().isEmpty()) home_[k] = {q(x.id), q(x.name)};
+    const auto e = d ? d->lastError() : std::string(); audioProblem_ = e.empty() ? tr("The audio device is gone.") : q(e); audioRetry_ = now() + 1000; }
+  else if (now() >= audioRetry_) reopenAudio(nullptr);
 }
 // ---- to external instruments, besides what the engine plays
 void Session::passSysEx(const std::string& port, const std::vector<uint8_t>& m) {

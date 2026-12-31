@@ -59,6 +59,7 @@ class IAudioDriver {
   virtual int outputLatencyFrames() const { return 0; }
   virtual uint32_t xrunCount() const { return 0; }
   virtual std::string lastError() const { return {}; }
+  virtual AudioDeviceInfo device(bool /*input*/) const { return {}; }   // the one in use; no id = none
   // Optional: drive N callbacks synchronously (FileDriver/NullDriver for tests). Returns frames rendered.
   virtual int64_t pump(int64_t /*frames*/) { return 0; }
 };

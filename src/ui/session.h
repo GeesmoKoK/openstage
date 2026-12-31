@@ -87,7 +87,8 @@ class Session : public QObject {
   std::vector<Node*> alsoSelected();                  // the others
   int channelsUsed(bool out);                         // highest hardware channel of any strip
   // ---- device ----
-  bool openAudio(QString* error);
+  bool openAudio(QString* error);        // with the devices of the settings; "System default" is what the system says now
+  QString audioNote();                   // sound works, but not with the device that is wanted
   QString audioProblem() const { return audioProblem_; }   // empty = sound works; the session keeps trying to open the device
   bool onStage = false;                               // nothing is saved by itself meanwhile
   void openMidi();
@@ -133,7 +134,12 @@ class Session : public QObject {
   QStringList inputs_, outputs_;
   QStringList nodes_; int askedIn_ = 0, askedOut_ = 0; bool channelsLook_ = true, moved_ = false, audioWanted_ = false; QString autosaved_;   // file of this run, empty = none
   QString audioProblem_; qint64 audioRetry_ = 0;
+  bool reopenAudio(QString* error);
   void watchAudio();
+  struct Device { QString id, name; };   // [0] output, [1] input
+  Device home_[2], wanted_[2]; QStringList absent_; qint64 deviceLook_ = 0;   // home_: the default device that was lost
+  bool waits(int k) const;
+  QStringList away();
 };
 
 QString actionName(Action);

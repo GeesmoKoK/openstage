@@ -148,9 +148,12 @@ static void round4() {
 #endif
 }
 namespace { struct Shaky : sonora::IAudioDriver {   // an audio device that a test can pull out
-  static inline bool there = true, runs = false; static inline uint32_t drops = 0; std::string name() const override { return "null"; } std::vector<sonora::AudioDeviceInfo> listDevices() override { return {}; }
-  bool open(const sonora::AudioDeviceConfig&, sonora::AudioCallback*) override { return there; } bool start() override { drops = 0; return runs = true; } void stop() override { runs = false; } void close() override {} bool isRunning() const override { return runs; }
-  int sampleRate() const override { return 48000; } int bufferSize() const override { return 128; } int inputChannels() const override { return 0; } int outputChannels() const override { return 2; } uint32_t xrunCount() const override { return drops; } std::string lastError() const override { return "pulled out"; } }; }
+  static inline bool there = true, runs = false; static inline uint32_t drops = 0; static inline std::vector<sonora::AudioDeviceInfo> list; static inline int opened = 0; sonora::AudioDeviceInfo used[2]; std::string name() const override { return "null"; } std::vector<sonora::AudioDeviceInfo> listDevices() override { return list; }
+  sonora::AudioDeviceInfo device(bool in) const override { return used[in]; }
+  bool open(const sonora::AudioDeviceConfig& c, sonora::AudioCallback*) override {
+    ++opened; for (int k = 0; k < 2; ++k) { used[k] = {}; const auto& id = k ? c.inputId : c.outputId; for (auto& d : list) if (used[k].id.empty() && (k ? d.inChannels : d.outChannels) && (id.empty() || d.id == id)) used[k] = d; if (!k && !id.empty() && used[0].id.empty()) return false; }
+    return there; } bool start() override { drops = 0; return runs = true; } void stop() override { runs = false; } void close() override {} bool isRunning() const override { return runs; }
+  int sampleRate() const override { return 48000; } int bufferSize() const override { return 128; } int inputChannels() const override { return used[1].inChannels; } int outputChannels() const override { return 2; } uint32_t xrunCount() const override { return drops; } std::string lastError() const override { return "pulled out"; } }; }
 static void round5() {
   sonora::DriverRegistry::Entry* e = nullptr; for (auto& x : sonora::DriverRegistry::audio()) if (x.name == "null") e = &x; CHECK(e); if (!e) return; const auto real = e->factory; e->factory = +[]() -> std::unique_ptr<sonora::IAudioDriver> { return std::make_unique<Shaky>(); };
   { Rig r("Bare Stage", true); auto* a = r.w.findChild<QLabel*>("alert"); CHECK(a && !a->isVisible()); if (!a) return;
@@ -354,6 +357,21 @@ static void round18() {
   auto of = [&](const std::string& id) { auto& m = s.slot(id, -1)->params; return m.count(snap) ? m[snap] : -1.f; }; s.setGroupParam(a, -1, snap, 1); CHECK(of(a) == 1 && of(b) == -1); s.setParam(a, -1, group, 2); s.setParam(b, -1, group, 2); s.setGroupParam(a, -1, snap, 3); CHECK(of(a) == 3 && of(b) == 3); r.act("undo"); CHECK(of(a) == 1 && of(b) == -1);
   CHECK(!s.missing({}).contains("gone.wav")); s.edit("file", [&] { s.slot(a, -1)->file = d.filePath("gone.wav").toStdString(); }); CHECK(s.missing({}).contains("gone.wav"));
 }
+static void round19() {
+  sonora::DriverRegistry::Entry* e = nullptr; for (auto& x : sonora::DriverRegistry::audio()) if (x.name == "null") e = &x; CHECK(e); if (!e) return; const auto real = e->factory; e->factory = +[]() -> std::unique_ptr<sonora::IAudioDriver> { return std::make_unique<Shaky>(); };
+  auto dev = [](const char* id, int in, int out) { sonora::AudioDeviceInfo d; d.id = id; d.name = std::string("The ") + id; d.inChannels = in; d.outChannels = out; return d; };
+  const auto card = dev("card", 2, 2), laptop = dev("laptop", 0, 2), guitar = dev("guitar", 2, 0); QSettings st; Shaky::there = true;
+  { // the default device goes: the sound moves on, says so, and comes back with the device
+    Shaky::list = {card, laptop}; Rig r("Bare Stage", true); auto* a = r.w.findChild<QLabel*>("alert"); auto on = [&] { auto* d = r.s.engine.driver(); return d && d->isRunning() ? d->device(false).id : std::string(); }; CHECK(on() == "card" && r.s.audioNote().isEmpty());
+    Shaky::list = {laptop}; Shaky::runs = false; CHECK(until([&] { return on() == "laptop"; })); CHECK(until([&] { return a->isVisible() && a->text().contains("The card") && a->text().contains("The laptop"); }));
+    const int n = Shaky::opened; wait(3500); CHECK(Shaky::opened == n); Shaky::list = {laptop, card}; CHECK(until([&] { return on() == "card"; })); CHECK(r.s.audioNote().isEmpty());
+    Shaky::list = {laptop}; Shaky::runs = false; CHECK(until([&] { return on() == "laptop"; })); QString err; CHECK(r.s.openAudio(&err) && r.s.audioNote().isEmpty()); }   // Apply: stay
+  { // a chosen input that comes later
+    st.setValue("audio/input", "guitar"); st.setValue("audio/inputName", "The guitar"); Shaky::list = {laptop}; Rig r("Bare Stage", true); CHECK(r.s.engine.driver()->inputChannels() == 0); r.act("audioStrip"); CHECK(r.s.audioNote().contains("The guitar"));
+    SettingsDialog d(r.s, &r.w); auto* in = d.findChild<QComboBox*>("audioIn"); CHECK(in && in->currentData().toString() == "guitar" && in->currentText().contains("The guitar")); auto* go = d.findChild<QPushButton*>("applyAudio"); CHECK(go); if (go) go->click(); CHECK(QSettings().value("audio/input").toString() == "guitar" && QSettings().value("audio/inputName").toString() == "The guitar");
+    Shaky::list = {laptop, guitar}; CHECK(until([&] { return r.s.engine.driver() && r.s.engine.driver()->inputChannels() == 2; })); CHECK(r.s.audioNote().isEmpty()); }
+  for (const char* k : {"audio/input", "audio/output", "audio/inputName", "audio/outputName"}) QSettings().remove(k); Shaky::list.clear(); e->factory = real;
+}
 static void stage() {
   Rig r("Keyboard Rig", true); auto* st = r.w.stage; r.act("modePerform"); CHECK(!r.w.patches->isVisible() && st->isVisible()); const auto kid = r.ctl(ControlType::Keyboard)->uid; const QRectF k = st->screenRect(q(kid)); const QPointF p(k.center().x(), k.bottom() - 8);
   mouse(st, QEvent::MouseButtonPress, p); CHECK(until([&] { return !r.s.engine.heldNotes(kid).empty(); })); float pk[2] = {}; CHECK(until([&] { r.s.engine.masterMeter(pk); return pk[0] > .001f; })); mouse(st, QEvent::MouseButtonRelease, p); CHECK(until([&] { return r.s.engine.heldNotes(kid).empty(); }));
@@ -386,7 +404,7 @@ static void windows() {
   std::map<QString, QString> used; for (auto* a : r.w.shortcuts->actions()) for (auto& k : a->shortcuts()) { auto& o = used[k.toString()]; if (!o.isEmpty()) { ++fails; std::printf("same key: %s %s\n", qPrintable(o), qPrintable(a->objectName())); } o = a->objectName(); } auto* np = r.w.action("newPatch"); CHECK(r.w.shortcuts->assign(np, QKeySequence("Ctrl+J")) && np->shortcut() == QKeySequence("Ctrl+J"));
 }
 int main(int argc, char** argv) {
-  static const std::vector<std::pair<const char*, void (*)()>> groups{{"patches", patchList}, {"round1", round1}, {"round2", round2}, {"round3", round3}, {"round4", round4}, {"round5", round5}, {"round6", round6}, {"round7", round7}, {"round8", round8}, {"round9", round9}, {"round10", round10}, {"round11", round11}, {"round12", round12}, {"round13", round13}, {"round14", round14}, {"round15", round15}, {"round16", round16}, {"round17", round17}, {"round18", round18}, {"stage", stage}, {"layout", layoutMode}, {"strips", strips}, {"inspectors", inspectors}, {"files", files}, {"windows", windows}};
+  static const std::vector<std::pair<const char*, void (*)()>> groups{{"patches", patchList}, {"round1", round1}, {"round2", round2}, {"round3", round3}, {"round4", round4}, {"round5", round5}, {"round6", round6}, {"round7", round7}, {"round8", round8}, {"round9", round9}, {"round10", round10}, {"round11", round11}, {"round12", round12}, {"round13", round13}, {"round14", round14}, {"round15", round15}, {"round16", round16}, {"round17", round17}, {"round18", round18}, {"round19", round19}, {"stage", stage}, {"layout", layoutMode}, {"strips", strips}, {"inspectors", inspectors}, {"files", files}, {"windows", windows}};
   qputenv("QT_QPA_PLATFORM", "offscreen"); QTemporaryDir home; for (auto [k, v] : {std::pair{"XDG_CONFIG_HOME", "/c"}, {"XDG_DATA_HOME", "/d"}}) { QDir().mkpath(home.path() + v); qputenv(k, (home.path() + v).toUtf8()); }
   QApplication app(argc, argv); app.setOrganizationName("OpenStage"); app.setApplicationName(argc > 1 ? QString("OpenStage test ") + argv[1] : QString("OpenStage"));   // the XDG folders above count on Linux only; elsewhere the groups would share settings and recovery
   QSettings::setDefaultFormat(QSettings::IniFormat); if (argc > 1) QSettings().clear(); app.setQuitOnLastWindowClosed(false);

@@ -133,6 +133,7 @@ class RtAudioDriver : public sonora::IAudioDriver {
     }
     if (!ok) { const std::string why = lastError(); rt_.reset(); return fail(why.empty() ? "the device could not be opened" : why); }
     setError(warning);
+    used_[0] = out ? describe(*out) : sonora::AudioDeviceInfo(); used_[1] = in ? describe(*in) : sonora::AudioDeviceInfo();
     std::lock_guard<std::mutex> l(gOpenMx);
     if (out) { gOpen.push_back(describe(*out)); mine_.push_back(out->id); }
     if (in && in != out) { gOpen.push_back(describe(*in)); mine_.push_back(in->id); }
@@ -172,6 +173,7 @@ class RtAudioDriver : public sonora::IAudioDriver {
   }
 
   bool isRunning() const override { return running_; }
+  sonora::AudioDeviceInfo device(bool input) const override { return used_[input]; }   // still told after it is lost
   int sampleRate() const override { return sr_; }
   int bufferSize() const override { return (int)frames_; }
   int inputChannels() const override { return nIn_; }
@@ -264,6 +266,7 @@ class RtAudioDriver : public sonora::IAudioDriver {
   int sr_ = 48000, nIn_ = 0, nOut_ = 0;
   unsigned frames_ = 256;
   std::vector<std::string> mine_;
+  sonora::AudioDeviceInfo used_[2];
   std::atomic<bool> running_{false}, dead_{false};
   int ioErrors_ = 0;  // stream thread
   Clock::time_point lastIoError_{};

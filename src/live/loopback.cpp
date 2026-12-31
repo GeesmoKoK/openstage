@@ -35,8 +35,16 @@ class Loopback : public dsp::Base, public LoopbackApi, private GroupMember {
   ~Loopback() override { leave(); }
   void onPrepare() override {
     const size_t n = (size_t)(kMaxSec * sr_ / kC + 2);
+    std::vector<float> keep;   // a loop outlives another sample rate. ponytail: straight lines between samples, a real resampler if the highs matter
+    if (n != nc_ && len_ > 1 && st_ != Recording && rate_ > 0) {
+      const auto at = [&](int64_t k, int c) { return buf_[which_[(size_t)(k / kC)]].get()[k * 2 + c]; }; keep.resize((size_t)std::max<int64_t>(1, std::llround((double)len_ * sr_ / rate_)) * 2);
+      for (size_t k = 0; k < keep.size() / 2; ++k) { const double x = (double)k * rate_ / sr_; const int64_t i = std::min<int64_t>((int64_t)x, len_ - 1); const float f = (float)(x - (double)i); for (int c = 0; c < 2; ++c) keep[k * 2 + (size_t)c] = at(i, c) * (1 - f) + at((i + 1) % len_, c) * f; }
+    }
+    rate_ = sr_;
     if (n != nc_) { nc_ = n; for (auto& b : buf_) b.reset((float*)std::calloc(n * kC * 2, sizeof(float))); which_.assign(n, 0); dirty_.assign(n, 0); for (auto& k : peak_) k.assign(n, 0); seen_ = std::vector<std::atomic<float>>(n); len_ = 0; st_ = Empty; }
+    if (!keep.empty()) setAudio(keep);
   }
+  double rate_ = 0;   // that the buffers are made for
   void reset() override {}  // a loop outlives patch changes; Clear empties it
   void setParam(int id, float v) override {
     const float old = getParam(id); Base::setParam(id, v);
