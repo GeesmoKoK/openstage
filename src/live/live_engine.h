@@ -71,7 +71,8 @@ class LiveEngine {
   double tempo() const; void setTempo(double); bool playing() const; double beats() const;
   bool metronomeOn() const; bool masterMute() const; bool recording() const; std::string recordFile() const; std::string lastError() const;
   bool compareOn() const; float cpu() const; void masterMeter(float peak[2]) const;
-  void setTuner(bool on, int input); bool tunerOn() const; TunerReading tuner() const;
+  void setTuner(bool on, int input = -1);   // -1 = the first audio strip of the patch. What it hears is silent meanwhile.
+  bool tunerOn() const; TunerReading tuner() const;
   PlaybackInfo playback(const std::string& strip, int slot) const;
   // Call about 30 times a second: delivers learn, midiOut, patch changes from MIDI, controls that moved.
   void poll();

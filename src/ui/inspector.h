@@ -6,6 +6,7 @@
 #include "session.h"
 
 class QTabWidget; class QVBoxLayout; class QHBoxLayout; class QLabel;
+class QPushButton;
 namespace osg::ui {
 class LibraryView; class MappingPanel;
 
@@ -17,7 +18,7 @@ class Inspector : public QWidget {
   void openTab(const QString& title);
   LibraryView* library; MappingPanel* mapping; QTabWidget* tabs;
  private:
-  void nodePages(); void stripPages(); void controlPages();
+  void nodePages(); void stripPages(); void controlPages(); void learnKey(QPushButton*, bool high);
   QWidget* columns(const QString& tab, QHBoxLayout*& into);
   void transformPage();
   Session& s_; QTimer later_; QLabel* title_; QString built_;

@@ -16,6 +16,8 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSpinBox>
+#include <QStyle>
+#include <QWidgetAction>
 #include "audio/plugin_scanner.h"
 #include "sonora/processor_registry.h"
 
@@ -80,15 +82,25 @@ void SlotButton::fillMenu(QMenu& m) {
   if (full) { if (x->id != "foreign") act(m, tr("Open window"), [this] { emit openWindow(q(strip), slot); }); act(m, x->bypass ? tr("Turn on") : tr("Bypass"), [this] { bypass(); }); act(m, tr("Copy"), [this] { copy(); }); }
   act(m, tr("Paste"), [this] { paste(); }, haveSlot);
   if (full) { if (slot >= 0) { auto* st = findStrip(s_.root(), strip); const int n = int((slot >= 100 ? st->midiFx : st->audioFx).size()); act(m, tr("Move up"), [this] { move(-1); }, slot % 100 > 0); act(m, tr("Move down"), [this] { move(1); }, slot % 100 < n - 1); } act(m, tr("Remove"), [this] { clear(); }); }
-  m.addSeparator(); QMap<QString, QMenu*> cats;
+  m.addSeparator(); auto* field = new QLineEdit; field->setObjectName("findPlugin"); field->setPlaceholderText(tr("Find a plug-in")); field->setAccessibleName(tr("Find a plug-in")); field->setClearButtonEnabled(true); auto* top = new QWidgetAction(&m); top->setDefaultWidget(field); m.addAction(top);
+  QMap<QString, QMenu*> cats; std::vector<std::pair<QString, std::string>> all;
   for (auto& d : sonora::ProcessorRegistry::list()) {
     if (d.id.rfind("vst3:", 0) == 0 || (slot < 0 ? !d.isInstrument : slot >= 100 ? !isMidiFx(d.category) : d.isInstrument || isMidiFx(d.category))) continue;
     QMenu* to = &m; if (slot >= 0 && slot < 100) { auto*& c = cats[q(d.category)]; if (!c) c = m.addMenu(q(d.category)); to = c; }
-    const std::string id = d.id; const QString n = processorName(id); auto* a = act(*to, n, [=, this] { choose(id, n); }); a->setCheckable(true); a->setChecked(full && x->id == id);
+    const std::string id = d.id; const QString n = processorName(id); all.push_back({n, id}); auto* a = act(*to, n, [=, this] { choose(id, n); }); a->setCheckable(true); a->setChecked(full && x->id == id);
   }
   if (slot < 100) { auto* v = m.addMenu(tr("VST3")); QMap<QString, QMenu*> makers;
-    for (auto& p : tram::PluginScanner::instance().plugins()) if (p.instrument == (slot < 0)) { const QString maker = p.vendor.empty() ? tr("Other") : q(p.vendor); auto*& k = makers[maker]; if (!k) k = v->addMenu(maker); const std::string id = "vst3:" + p.uid; const QString n = q(p.name); act(*k, n, [=, this] { choose(id, n); }); }
+    for (auto& p : tram::PluginScanner::instance().plugins()) if (p.instrument == (slot < 0)) { const QString maker = p.vendor.empty() ? tr("Other") : q(p.vendor); auto*& k = makers[maker]; if (!k) k = v->addMenu(maker); const std::string id = "vst3:" + p.uid; const QString n = q(p.name); all.push_back({n, id}); act(*k, n, [=, this] { choose(id, n); }); }
     if (v->isEmpty()) v->addAction(tr("None found. Scan from Settings."))->setEnabled(false); }
+  // While something is typed the menu is a flat list of what matches.
+  const auto usual = m.actions(); auto hits = std::make_shared<std::vector<QAction*>>();
+  connect(field, &QLineEdit::textChanged, &m, [this, &m, usual, hits, all, top](const QString& t) {
+    for (auto* a : *hits) delete a; hits->clear(); const QString want = t.trimmed(); for (auto* a : usual) if (a != top) a->setVisible(want.isEmpty()); if (want.isEmpty()) return;
+    for (auto& [n, id] : all) if (n.contains(want, Qt::CaseInsensitive) && hits->size() < 24) { auto* a = m.addAction(n + (id.rfind("vst3:", 0) ? QString() : "  VST3")); connect(a, &QAction::triggered, this, [this, id, n] { choose(id, n); }); hits->push_back(a); }
+    if (hits->empty()) { auto* a = m.addAction(tr("Nothing found")); a->setEnabled(false); hits->push_back(a); }
+  });
+  connect(field, &QLineEdit::returnPressed, &m, [&m, hits] { if (!hits->empty() && hits->front()->isEnabled()) { auto* a = hits->front(); m.close(); a->trigger(); } });
+  connect(&m, &QMenu::aboutToShow, field, [field] { QTimer::singleShot(0, field, [field] { field->setFocus(); }); });
 }
 void SlotButton::popup() { auto* m = new QMenu(this); m->setAttribute(Qt::WA_DeleteOnClose); fillMenu(*m); m->popup(mapToGlobal(QPoint(0, height()))); }
 void SlotButton::mousePressEvent(QMouseEvent* e) { press_ = e->pos(); s_.selectStrip(strip); }
@@ -154,7 +166,7 @@ class Column : public QWidget {
 };
 QToolButton* letter(const QString& t, const QString& name, const QColor& lit, QWidget* parent) {
   auto* b = new QToolButton(parent); b->setText(t); b->setCheckable(true); b->setAccessibleName(name); b->setToolTip(name); b->setFocusPolicy(Qt::TabFocus); b->setFixedSize(34, 20);
-  b->setStyleSheet(QString("QToolButton{padding:0;min-height:0;} QToolButton:checked{background:%1;color:%2;border-color:%1;}").arg(lit.name(), line.name())); return b;
+  b->setStyleSheet(QString("QToolButton{padding:0;min-height:0;} QToolButton:checked{background:%1;color:%2;border-color:%1;} QToolButton[silenced=\"true\"]{color:%1;border:1px dashed %1;}").arg(lit.name(), line.name())); return b;
 }
 }  // namespace
 
@@ -208,7 +220,7 @@ QWidget* StripsView::makeColumn(Node&, Strip& st) {
     if (!master && st.type != StripType::Output) small(st.outputIsBus ? tr("to Bus %1").arg(st.output) : tr("to Out %1-%2").arg(st.output + 1).arg(st.output + 2));
     v->addStretch(1);
   }
-  Live l; l.uid = id; auto* mid = new QHBoxLayout; mid->setSpacing(4);
+  Live l{}; l.uid = id; auto* mid = new QHBoxLayout; mid->setSpacing(4);
   auto* fig = iconButton(st.icon.empty() ? QString(st.type == StripType::Audio ? "voice" : st.type == StripType::Instrument ? "keys" : "speaker") : q(st.icon), tr("Figure of the strip"), [this, id](QString n) { s_.edit(tr("Change figure"), [&] { if (auto* x = findStrip(s_.root(), id)) x->icon = n.toStdString(); }); }, c); fig->setFixedSize(32, 28);
   l.pan = new ValueControl(ValueControl::Centre, tr("Pan"), .5f, c); l.pan->setFixedSize(36, 36); mid->addWidget(fig); mid->addWidget(l.pan); if (master) l.pan->hide(); v->addLayout(mid);
   l.db = new QLabel; l.db->setAlignment(Qt::AlignCenter); auto f = l.db->font(); f.setPixelSize(11); l.db->setFont(f); auto* row2 = new QHBoxLayout; row2->setSpacing(2); row2->addWidget(l.db);
@@ -240,8 +252,16 @@ void StripsView::rebuild() {
 }
 void StripsView::refresh() {
   for (auto& l : live_) if (auto* s = findStrip(s_.root(), l.uid)) { l.fader->show01(gainToPos(s->gain)); l.pan->show01((s->pan + 1) / 2); l.db->setText(dbText(s->gain)); l.mute->setChecked(s->mute); l.solo->setChecked(s->solo); l.name->setText(q(s->name)); l.name->update(); }
+  soloMarks();
 }
-void StripsView::meters() { if (!isVisible()) return; for (auto& l : live_) { float p[2] = {}; const auto* s = findStrip(s_.root(), l.uid); if (s && s->type == StripType::Master) s_.engine.masterMeter(p); else s_.engine.stripMeter(l.uid, p); l.meter->set(p[0], p[1]); if (const float t = std::max(p[0], p[1]); t > tops_[l.uid]) { tops_[l.uid] = t; l.top->setText(dbText(t)); } } }
+void StripsView::soloMarks() {   // the mute buttons of what a solo silences blink
+  const auto path = s_.livePath(); bool any = false; for (auto* n : path) for (auto& s : n->strips) any |= s->solo && s->type <= StripType::Aux;
+  const bool lit = any && (s_.now() / 400) % 2; if (lit == blink_ && !any) return;
+  blink_ = lit;
+  for (auto& l : live_) { const auto* s = any ? findStrip(s_.root(), l.uid) : nullptr; l.silenced = s && !s->solo && s->type < StripType::Aux; const bool now = l.silenced && lit;
+    if (l.mute->property("silenced").toBool() != now) { l.mute->setProperty("silenced", now); l.mute->style()->unpolish(l.mute); l.mute->style()->polish(l.mute); } l.mute->setToolTip(l.silenced ? tr("Mute (silent now: another strip is on solo)") : tr("Mute")); }
+}
+void StripsView::meters() { if (!isVisible()) return; soloMarks(); for (auto& l : live_) { float p[2] = {}; const auto* s = findStrip(s_.root(), l.uid); if (s && s->type == StripType::Master) s_.engine.masterMeter(p); else s_.engine.stripMeter(l.uid, p); l.meter->set(p[0], p[1]); if (const float t = std::max(p[0], p[1]); t > tops_[l.uid]) { tops_[l.uid] = t; l.top->setText(dbText(t)); } } }
 
 void StripsView::addStrips(StripType t, int count, bool alias) {
   std::string first, shared; if (alias && s_.strip() && s_.strip()->type == StripType::Instrument) shared = s_.strip()->aliasOf.empty() ? s_.strip()->uid : s_.strip()->aliasOf;

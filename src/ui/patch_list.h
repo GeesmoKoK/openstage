@@ -34,11 +34,13 @@ class PatchList : public QWidget {
   void moveTo(const QStringList& ids, const QString& target, int where); void repeatMove();
   void combine();                         // one new patch with the strips of the selected ones
   bool typeNumber(const QString& key);    // digits typed one after the other choose a patch by its number
+  bool typeName(const QKeyEvent&);        // F, then the first letters of a name; Return ends it
+  bool naming() const { return naming_ && typed_.elapsed() < 2500; }
   void step(int patches); void stepSet(int sets);
   bool importFile(const QString& path, QString* error); bool exportFile(const QString& path, QString* error);
  private:
   void refresh(); QTreeWidgetItem* item(const QString& uid) const; void insert(std::vector<std::unique_ptr<Node>>, const QString& name);
-  Session& s_; QTimer later_; bool filling_ = false; QString lastTarget_, digits_; QElapsedTimer typed_; int lastWhere_ = 1;
+  Session& s_; QTimer later_; bool filling_ = false; bool naming_ = false; QString lastTarget_, digits_, letters_; QElapsedTimer typed_; int lastWhere_ = 1;
 };
 
 }  // namespace osg::ui

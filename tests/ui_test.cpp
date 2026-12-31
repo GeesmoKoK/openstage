@@ -6,7 +6,9 @@
 #include <QListWidget>
 #include <QMessageBox>
 #include <QMouseEvent>
+#include <QMenu>
 #include <QProcess>
+#include <QPushButton>
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTreeWidget>
@@ -67,6 +69,19 @@ static void round1() {
   CHECK(r.s.layout().controls.size() == before + 1); auto* same = r.s.control(q(c.uid)); CHECK(same && same->x == c.x && same->y == c.y);
   r.act("modeEdit"); CHECK(r.w.strips->findChild<QToolButton*>("topLevel")); CHECK(r.w.action("revert") != nullptr);
 }
+static void round2() {
+  Rig r; auto& l = *r.w.patches; r.act("modePerform"); auto* st = r.w.stage; auto type = [&](const char* t) { for (; *t; ++t) { QKeyEvent e(QEvent::KeyPress, std::toupper(*t), {}, QString(QChar(*t))); QApplication::sendEvent(st, &e); } };
+  type("flate b"); wait(); CHECK(r.s.engine.currentPatch() == r.uid("Late Bar Tines").toStdString()); CHECK(l.naming()); key(st, Qt::Key_Return); CHECK(!l.naming()); r.act("modeEdit");
+  r.s.selectNode(r.uid("Bass and Tines").toStdString()); wait(); const auto a = r.s.node().strips[0]->uid, b = r.s.node().strips[1]->uid; r.s.selectStrip(a); wait();
+  auto learn = [&](const char* n, int note) { auto* k = r.w.inspector->findChild<QPushButton*>(n); CHECK(k); if (!k) return; k->setChecked(true); midi(r.s, 0xB0, 7, 9); wait(120); midi(r.s, 0x90, note, 90); midi(r.s, 0x80, note, 0); wait(120); };
+  learn("learnLow", 41); CHECK(findStrip(r.s.root(), a)->keyLow == 41); learn("learnHigh", 77); CHECK(findStrip(r.s.root(), a)->keyHigh == 77);
+  r.s.edit("solo", [&] { findStrip(r.s.root(), a)->solo = true; }); auto mute = [&](const std::string& u) { for (auto* x : r.w.strips->column(u)->findChildren<QToolButton*>()) if (x->text() == "M") return x; return (QToolButton*)nullptr; };
+  CHECK(until([&] { return mute(b)->property("silenced").toBool(); })); CHECK(until([&] { return !mute(b)->property("silenced").toBool(); })); CHECK(!mute(a)->property("silenced").toBool()); r.act("undo");
+  auto* slot = r.w.strips->findChild<SlotButton*>(QString("slot:%1:%2").arg(q(a)).arg(findStrip(r.s.root(), a)->audioFx.size())); CHECK(slot);
+  if (slot) { QMenu m; slot->fillMenu(m); auto* f = m.findChild<QLineEdit*>("findPlugin"); CHECK(f); if (f) { const size_t n = findStrip(r.s.root(), a)->audioFx.size(); f->setText("reverb"); int shown = 0; for (auto* x : m.actions()) shown += x->isVisible() && x->text().contains("reverb", Qt::CaseInsensitive); CHECK(shown >= 1); emit f->returnPressed(); wait(); const auto& fx = findStrip(r.s.root(), a)->audioFx; CHECK(fx.size() == n + 1 && q(fx.back().name).contains("reverb", Qt::CaseInsensitive)); } }
+  if (auto* w = r.w.openPlugin(q(a), int(findStrip(r.s.root(), a)->audioFx.size()) - 1)) { CHECK(w->savePreset("One") && w->savePreset("Two")); w->close(); wait(); }
+  if (auto* w = r.w.openPlugin(q(a), int(findStrip(r.s.root(), a)->audioFx.size()) - 1)) { auto now = [&] { return findStrip(r.s.root(), a)->audioFx.back().preset; }; auto* p = w->findChild<QToolButton*>("previousPreset"); CHECK(p); if (p) { w->loadPreset("Two"); p->click(); wait(); CHECK(now() == "One"); w->findChild<QToolButton*>("nextPreset")->click(); wait(); CHECK(now() == "Two"); } } else CHECK(!"plug-in window");
+}
 static void stage() {
   Rig r("Keyboard Rig", true); auto* st = r.w.stage; r.act("modePerform"); CHECK(!r.w.patches->isVisible() && st->isVisible()); const auto kid = r.ctl(ControlType::Keyboard)->uid; const QRectF k = st->screenRect(q(kid)); const QPointF p(k.center().x(), k.bottom() - 8);
   mouse(st, QEvent::MouseButtonPress, p); CHECK(until([&] { return !r.s.engine.heldNotes(kid).empty(); })); float pk[2] = {}; CHECK(until([&] { r.s.engine.masterMeter(pk); return pk[0] > .001f; })); mouse(st, QEvent::MouseButtonRelease, p); CHECK(until([&] { return r.s.engine.heldNotes(kid).empty(); }));
@@ -99,7 +114,7 @@ static void windows() {
   std::map<QString, QString> used; for (auto* a : r.w.shortcuts->actions()) for (auto& k : a->shortcuts()) { auto& o = used[k.toString()]; if (!o.isEmpty()) { ++fails; std::printf("same key: %s %s\n", qPrintable(o), qPrintable(a->objectName())); } o = a->objectName(); } auto* np = r.w.action("newPatch"); CHECK(r.w.shortcuts->assign(np, QKeySequence("Ctrl+J")) && np->shortcut() == QKeySequence("Ctrl+J"));
 }
 int main(int argc, char** argv) {
-  static const std::vector<std::pair<const char*, void (*)()>> groups{{"patches", patchList}, {"round1", round1}, {"stage", stage}, {"layout", layoutMode}, {"strips", strips}, {"inspectors", inspectors}, {"files", files}, {"windows", windows}};
+  static const std::vector<std::pair<const char*, void (*)()>> groups{{"patches", patchList}, {"round1", round1}, {"round2", round2}, {"stage", stage}, {"layout", layoutMode}, {"strips", strips}, {"inspectors", inspectors}, {"files", files}, {"windows", windows}};
   qputenv("QT_QPA_PLATFORM", "offscreen"); QTemporaryDir home; for (auto [k, v] : {std::pair{"XDG_CONFIG_HOME", "/c"}, {"XDG_DATA_HOME", "/d"}}) { QDir().mkpath(home.path() + v); qputenv(k, (home.path() + v).toUtf8()); }
   QApplication app(argc, argv); app.setOrganizationName("OpenStage"); app.setApplicationName("OpenStage"); QSettings::setDefaultFormat(QSettings::IniFormat); app.setQuitOnLastWindowClosed(false);
   if (argc < 2) { std::vector<std::unique_ptr<QProcess>> ps; for (auto& g : groups) { ps.push_back(std::make_unique<QProcess>()); ps.back()->setProcessChannelMode(QProcess::ForwardedChannels); ps.back()->start(app.applicationFilePath(), {g.first}); }

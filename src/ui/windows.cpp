@@ -33,12 +33,12 @@ using namespace theme;
 
 // ---------------------------------------------------------------- tuner
 TunerWindow::TunerWindow(Session& s, QWidget* parent) : QWidget(parent, Qt::Window), s_(s) {
-  setWindowTitle(tr("Tuner")); resize(620, 330); setMinimumSize(360, 220); setAccessibleName(tr("Tuner")); auto* h = new QHBoxLayout; auto* v = new QVBoxLayout(this); v->addStretch(); v->addLayout(h); h->addWidget(new QLabel(tr("Listen to"))); input_ = new QComboBox; for (int i = 1; i <= 8; ++i) input_->addItem(tr("Input %1").arg(i)); h->addWidget(input_); h->addStretch(); auto* esc = new QLabel(tr("Outputs are silent while the tuner is open. Esc closes it.")); esc->setProperty("role", "dim"); h->addWidget(esc);
-  input_->setCurrentIndex(QSettings().value("tuner/input", 0).toInt()); connect(input_, &QComboBox::activated, this, [this](int i) { QSettings().setValue("tuner/input", i); s_.engine.setTuner(true, i); }); connect(&s, &Session::tick, this, [this] { if (isVisible()) showReading(s_.engine.tuner()); });
+  setWindowTitle(tr("Tuner")); resize(620, 330); setMinimumSize(360, 220); setAccessibleName(tr("Tuner")); auto* h = new QHBoxLayout; auto* v = new QVBoxLayout(this); v->addStretch(); v->addLayout(h); h->addWidget(new QLabel(tr("Listen to"))); input_ = new QComboBox; input_->addItem(tr("First audio strip of the patch")); for (int i = 1; i <= 8; ++i) input_->addItem(tr("Input %1").arg(i)); h->addWidget(input_); h->addStretch(); auto* esc = new QLabel(tr("What it listens to is silent meanwhile. Esc closes it.")); esc->setProperty("role", "dim"); h->addWidget(esc);
+  input_->setCurrentIndex(QSettings().value("tuner/source", 0).toInt()); connect(input_, &QComboBox::activated, this, [this](int i) { QSettings().setValue("tuner/source", i); s_.engine.setTuner(true, i - 1); }); connect(&s, &Session::tick, this, [this] { if (isVisible()) showReading(s_.engine.tuner()); });
 }
 void TunerWindow::showReading(const TunerReading& r) { r_ = r; if (r.valid) shown_ += (r.cents - shown_) * .4f; update(); }
-void TunerWindow::showEvent(QShowEvent*) { s_.engine.setTuner(true, input_->currentIndex()); }
-void TunerWindow::hideEvent(QHideEvent*) { s_.engine.setTuner(false, input_->currentIndex()); }
+void TunerWindow::showEvent(QShowEvent*) { s_.engine.setTuner(true, input_->currentIndex() - 1); }
+void TunerWindow::hideEvent(QHideEvent*) { s_.engine.setTuner(false, input_->currentIndex() - 1); }
 void TunerWindow::keyPressEvent(QKeyEvent* e) { if (e->key() == Qt::Key_Escape) close(); else QWidget::keyPressEvent(e); }
 void TunerWindow::paintEvent(QPaintEvent*) {   // a straight ruler of cents with a sliding mark; the note stands above it
   QPainter p(this); p.fillRect(rect(), stage); p.setRenderHint(QPainter::Antialiasing); const double w = width(), h = height() - 44, y = h * .72, k = (w - 60) / 100; auto x = [&](double c) { return w / 2 + c * k; }; const bool good = r_.valid && std::fabs(shown_) < 3; const QColor c = !r_.valid ? dim : good ? on : accent;

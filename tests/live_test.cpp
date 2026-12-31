@@ -308,6 +308,12 @@ static void audioIn(const std::string& tmp) {
   r.inAmp = 0;
 }
 
+static void tunerMute() {   // the first audio strip of the patch is heard by the tuner and by nobody else; the second goes on
+  Rig r; auto& p = Rig::node(*r.setA, Node::Patch, "p"); Rig::strip(p, StripType::Audio, "one"); auto& two = Rig::strip(p, StripType::Audio, "two"); two.gain = 0.5f; r.go("p"); r.inHz = 440; r.inAmp = 0.1f; r.run(0.3); const double both = r.amp(440);
+  r.e.setTuner(true); r.run(0.4); CHECK(std::fabs(r.amp(440) - both / 3) < 0.003, "only the second: %f of %f", r.amp(440), both); r.e.tuner(); r.run(0.1); CHECK(r.e.tuner().valid && r.e.tuner().note == 69, "hears it");
+  r.e.setTuner(true, 0); r.run(0.4); CHECK(r.amp(440) < 1e-3, "every strip of a chosen input"); r.e.setTuner(false); r.run(0.4); CHECK(std::fabs(r.amp(440) - both) < 0.003, "back"); r.inAmp = 0;
+}
+
 static void alias() {
   Rig r; auto &a = Rig::node(*r.setA, Node::Patch, "a"), &b = Rig::node(*r.setA, Node::Patch, "b"); Rig::strip(a, StripType::Instrument, "s"); auto& x = Rig::strip(b, StripType::Instrument, "x"); x.aliasOf = "s"; x.transpose = 12; x.gain = 0.5f;
   const int n = Sine::made; r.go("a"); r.e.poll(); r.e.poll(); r.m(0x90, 60, 127); r.run(0.1); r.e.selectPatch("b"); r.m(0x90, 60, 127); r.run(0.1); r.m(0x90, 64, 127); r.run(0.2);
@@ -334,7 +340,7 @@ static void stress() {
 int main(int argc, char** argv) {
   QCoreApplication app(argc, argv); std::setlocale(LC_NUMERIC, "C");
   const auto tmp = std::filesystem::temp_directory_path() / ("openstage-live-" + newUid()); std::filesystem::create_directories(tmp);
-  if (argc < 2) { levels(); routing(); notes(); overrides(); patchChange(); programs(); controls(); clocks(); audioIn(tmp.string()); alias(); }
+  if (argc < 2) { levels(); routing(); notes(); overrides(); patchChange(); programs(); controls(); clocks(); audioIn(tmp.string()); tunerMute(); alias(); }
   stress();
   std::filesystem::remove_all(tmp);
   std::puts(fails ? "live FAILED" : "live ok"); return fails != 0;

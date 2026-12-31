@@ -165,7 +165,7 @@ struct Graph {
   std::vector<GControl> controls; std::vector<Program> programs;
   int progChannel = -1, progPort = -1, panLaw = 0; bool passUnmapped = true, sendUnused = true;
   decltype(ConcertDoc::metronome) metro;
-  std::shared_ptr<StripState> master;
+  std::shared_ptr<StripState> master; int tuner = -1;   // entry the tuner hears: the first audio strip of the patch, else of its set or the concert
 };
 
 struct In { enum Kind : uint8_t { Midi, Direct, StripCc, Panic } kind = Midi; int16_t port = -1; uint8_t st = 0, d1 = 0, d2 = 0; int strip = 0, cc = 0; float v = 0; int64_t t = 0; int frame = 0; };
@@ -187,7 +187,7 @@ struct LiveEngine::Impl : AudioCallback {
   std::atomic<Graph*> next{nullptr}, inUse{nullptr};
   std::atomic<double> bpm{120}, beatsA{0}, silence{8}; std::atomic<int> sigNum{4}, sigDen{4}, cmd{0} /* 1 play 2 stop 3 continue */, octave{0}, hwMove{(int)HwMove::Jump};
   std::atomic<bool> playingA{false}, metroOn{false}, muted{false}, learning{false}, recOn{false}, countIn{false}, tunerA{false}, clockIn{true};
-  std::atomic<int> tunerInput{0}, sounding{0}; std::atomic<uint32_t> blocks{0}, dropped{0};
+  std::atomic<int> tunerInput{-1}, sounding{0}; std::atomic<uint32_t> blocks{0}, dropped{0};
   std::atomic<float> cpuA{0}, masterPeak[2]{};
   std::atomic<uint16_t> keys[kPorts][128];                       // bit per channel
   std::atomic<int64_t> lastMidi{0};
@@ -320,6 +320,7 @@ struct LiveEngine::Impl : AudioCallback {
       for (auto* n : p) for (auto& s : n->strips) if (s->uid.size()) { for (auto& f : s->audioFx) if (auto* o = f.sidechain.empty() ? nullptr : findStrip(*doc->root, f.sidechain)) ensure(*o); }
       bool metro = false;
       for (size_t l = 0; l < p.size(); ++l) for (auto& s : p[l]->strips) { g->e.push_back({compile(*s, (int)l, p, byUid)}); metro |= s->type == StripType::Metronome; if (s->type == StripType::Master && !g->master) g->master = g->e.back().g->st; }
+      for (int k = 0; k < (int)g->e.size(); ++k) if (g->e[(size_t)k].g->type == StripType::Audio && (g->tuner < 0 || g->e[(size_t)k].g->level > g->e[(size_t)g->tuner].g->level)) g->tuner = k;
       if (!metro) {
         metroStrip.uid = "metronome"; metroStrip.type = StripType::Metronome; metroStrip.gain = doc->metronome.gain; metroStrip.output = doc->metronome.output;
         g->e.push_back({compile(metroStrip, 0, p, byUid)});
@@ -952,9 +953,11 @@ struct LiveEngine::Impl : AudioCallback {
     sounding.store(held, std::memory_order_relaxed);
     for (auto& e : g->e) if (auto& to = g->e[(size_t)e.from]; &to != &e && !(e.tail && e.g->st->finished)) { StripState &a = *e.g->st, &b = *to.g->st; for (int k = 0; k < a.nEv; ++k) if (b.nEv < kEv) b.ev[b.nEv++] = a.ev[k]; a.nEv = 0; }
     // ---- audio
+    const bool tuning = tunerA; const int heard = tunerInput;
     for (size_t k = 0; k < g->order.size(); ++k) {
       Entry& e = g->e[(size_t)g->order[k]]; const GStrip& s = *e.g;
-      if (!(e.tail && s.st->finished)) strip(e, in, nIn, n, t, !anySolo || s.st->solo || s.type >= StripType::Aux, tails);
+      const bool tuned = tuning && s.type == StripType::Audio && (heard < 0 ? g->order[k] == g->tuner : s.input == heard || (s.inStereo && s.input + 1 == heard));   // not heard while it is tuned
+      if (!(e.tail && s.st->finished)) strip(e, in, nIn, n, t, !tuned && (!anySolo || s.st->solo || s.type >= StripType::Aux), tails);
       if (s.type == StripType::Aux && s.input > 0 && g->lastReader[(size_t)s.input] == (int)k) for (auto& c : g->bus[(size_t)s.input]->b) std::fill_n(c.data(), n, 0.f);
     }
     for (size_t b = 0; b < g->bus.size(); ++b) if (g->lastReader[b] < 0) for (auto& c : g->bus[b]->b) std::fill_n(c.data(), n, 0.f);
@@ -968,7 +971,7 @@ struct LiveEngine::Impl : AudioCallback {
       for (int c = 0; c < nOut; ++c) out[c][i] = c < kHw ? hw[c][(size_t)i] * m : 0.f;
     }
     meter(masterPeak, pk, n);
-    if (tunerA) if (const int c = tunerInput; c >= 0 && c < nIn) for (int i = 0; i < n; ++i) tune.push({in[c][i], 0});
+    if (tuning) if (const int c = heard >= 0 ? heard : g->tuner >= 0 ? g->e[(size_t)g->tuner].g->input : 0; c >= 0 && c < nIn) for (int i = 0; i < n; ++i) tune.push({in[c][i], 0});
     beats += n * bpm / 60 / sr; samples += n;
     if (countLeft > 0 && (countLeft -= n) <= 0) { countLeft = 0; beats = 0; playing = true; }
   }

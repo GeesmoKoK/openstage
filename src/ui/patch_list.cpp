@@ -127,6 +127,14 @@ void PatchList::combine() {
   made->name = names.join(" + ").toStdString(); s_.selectNode(from.back()->uid);
   std::vector<std::unique_ptr<Node>> v; v.push_back(std::move(made)); insert(std::move(v), tr("Combine patches"));
 }
+bool PatchList::typeName(const QKeyEvent& e) {
+  if (!naming()) { if (e.key() != Qt::Key_F) return false; naming_ = true; letters_.clear(); typed_.restart(); return true; }
+  if (e.key() == Qt::Key_Return || e.key() == Qt::Key_Enter || e.key() == Qt::Key_Escape) { naming_ = false; return true; }
+  if (e.key() == Qt::Key_Backspace) letters_.chop(1); else if (!e.text().isEmpty() && e.text()[0].isPrint()) letters_ += e.text(); else return false;
+  typed_.restart(); if (letters_.isEmpty()) return true;
+  for (auto* p : patches(s_.root())) if (q(p->name).startsWith(letters_, Qt::CaseInsensitive)) { s_.selectNode(std::string(p->uid)); break; }
+  return true;
+}
 bool PatchList::typeNumber(const QString& k) {
   if (k.size() != 1 || k[0] < '0' || k[0] > '9') return false;
   if (!typed_.isValid() || typed_.elapsed() > 1200) digits_.clear();

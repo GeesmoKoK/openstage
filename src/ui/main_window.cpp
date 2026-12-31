@@ -159,18 +159,19 @@ void MainWindow::arrange() {
 bool MainWindow::eventFilter(QObject* o, QEvent* e) {
   if (e->type() == QEvent::Enter && o->isWidgetType()) setHelp(static_cast<QWidget*>(o));
   else if (e->type() == QEvent::ShortcutOverride && o->isWidgetType()) {   // a button reached with Tab keeps the space bar
-    auto* k = static_cast<QKeyEvent*>(e); if (k->key() == Qt::Key_Space && !k->modifiers() && (qobject_cast<QAbstractButton*>(o) || qobject_cast<QComboBox*>(o))) { e->accept(); return true; }
+    auto* k = static_cast<QKeyEvent*>(e); if (o == stage && mode_ >= PerformMode && patches->naming() && !(k->modifiers() & ~Qt::ShiftModifier)) { e->accept(); return true; }
+    if (k->key() == Qt::Key_Space && !k->modifiers() && (qobject_cast<QAbstractButton*>(o) || qobject_cast<QComboBox*>(o))) { e->accept(); return true; }
   } else if (e->type() == QEvent::Close && o == monitor_) action("midiMonitor")->setChecked(false);
   else if (e->type() == QEvent::KeyPress && o == stage && mode_ >= PerformMode) {
     auto* k = static_cast<QKeyEvent*>(e); if (k->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) return false;
-    if (patches->typeNumber(k->text())) return true;
+    if (patches->typeName(*k) || patches->typeNumber(k->text())) return true;
     switch (k->key()) { case Qt::Key_Escape: setMode(mode_ == FullMode ? before_ : EditMode); return true; case Qt::Key_Down: case Qt::Key_Right: case Qt::Key_PageDown: k->key() == Qt::Key_Right ? patches->stepSet(1) : patches->step(1); return true; case Qt::Key_Up: case Qt::Key_PageUp: patches->step(-1); return true; case Qt::Key_Left: patches->stepSet(-1); return true; case Qt::Key_P: s_.engine.perform(Action::Panic); return true; case Qt::Key_M: s_.engine.perform(Action::MasterMute); return true; default: break; }
   }
   return QMainWindow::eventFilter(o, e);
 }
 void MainWindow::setHelp(QWidget* w) {
   for (; w; w = w->parentWidget()) { QString t = w->whatsThis(), n; if (auto* b = qobject_cast<QToolButton*>(w); b && b->defaultAction()) { t = b->defaultAction()->whatsThis(); n = b->accessibleName(); } if (!t.isEmpty()) { help_->setText(n.isEmpty() || n == t ? t : n + ": " + t); return; } if (w->isWindow()) break; }
-  help_->setText(mode_ == LayoutMode ? tr("Drag controls in from below, then tie them to your hardware with Learn.") : mode_ == EditMode ? tr("Pick a patch on the left, change its strips on the right, click a control on the stage to map it.") : tr("Arrows change patch and set, P is panic, M mutes, Esc goes back."));
+  help_->setText(mode_ == LayoutMode ? tr("Drag controls in from below, then tie them to your hardware with Learn.") : mode_ == EditMode ? tr("Pick a patch on the left, change its strips on the right, click a control on the stage to map it.") : tr("Arrows change patch and set, F and a name finds a patch, P is panic, M mutes, Esc goes back."));
 }
 
 // ---------------------------------------------------------------- learning

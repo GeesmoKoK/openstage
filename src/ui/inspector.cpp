@@ -3,11 +3,13 @@
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTableWidget>
+#include <QTimer>
 #include "editors.h"
 #include "form.h"
 #include "library.h"
@@ -123,6 +125,16 @@ void Inspector::transformPage() {   // controllers blocked or renumbered on the 
 }
 
 // ---------------------------------------------------------------- strip
+void Inspector::learnKey(QPushButton* b, bool high) {   // the next key played ends the range of the selected strip
+  if (!b) { s_.engine.learn(nullptr); return; }
+  const std::string id = s_.strip() ? s_.strip()->uid : std::string(); QPointer<QPushButton> still(b);
+  s_.engine.learn([this, id, still, high](const Assignment& a, const MidiIn&) {
+    if (!still || !still->isChecked()) return;
+    if (a.type != Assignment::Note) { QTimer::singleShot(0, this, [this, still, high] { if (still && still->isChecked()) learnKey(still, high); }); return; }
+    { const QSignalBlocker quiet(still); still->setChecked(false); }
+    s_.edit(high ? tr("Learn the highest key") : tr("Learn the lowest key"), [&] { if (auto* x = findStrip(s_.root(), id)) { (high ? x->keyHigh : x->keyLow) = a.number; if (high) x->keyLow = std::min(x->keyLow, a.number); else x->keyHigh = std::max(x->keyHigh, a.number); } });
+  });
+}
 void Inspector::stripPages() {
   Strip& st = *s_.strip(); const std::string id = st.uid; auto get = [this, id] { return findStrip(s_.root(), id); }; const QString key = "strip:" + q(id);
   Node* owner = s_.ownerOf(id); title_->setText(tr("Strip: %1").arg(q(st.name)) + (owner && owner->kind != Node::Patch ? tr("  (in %1)").arg(q(owner->name)) : QString()));
@@ -156,7 +168,10 @@ void Inspector::stripPages() {
       auto* add = new QPushButton(tr("Add a rule")); connect(add, &QPushButton::clicked, this, [=, this] { s_.edit(tr("Add a controller rule"), [&] { if (auto* x = get()) x->transforms.push_back({1, 11}); }); }); g->addWidget(add, r, 0, 1, 4); fl->addRow(box); }
     h->addStretch();
     page = columns(tr("Layer"), h);
-    { Form<Strip> f(s_, formColumn(page, h, tr("Keys")), key, get); f.note(tr("Lowest key"), &Strip::keyLow); f.note(tr("Highest key"), &Strip::keyHigh); f.num(tr("Floating split below"), &Strip::floatLow, 0, 12); f.num(tr("Floating split above"), &Strip::floatHigh, 0, 12); if (owner && owner->kind != Node::Patch) f.pick(tr("Where patches overlap"), &Strip::keyOverride, {tr("Play both"), tr("Patch replaces"), tr("Add to the patch")}); }
+    { Form<Strip> f(s_, formColumn(page, h, tr("Keys")), key, get); f.note(tr("Lowest key"), &Strip::keyLow); f.note(tr("Highest key"), &Strip::keyHigh);
+      auto* both = new QWidget; auto* bh = new QHBoxLayout(both); bh->setContentsMargins(0, 0, 0, 0); bh->setSpacing(4); f.put(tr("Learn"), both);
+      for (const bool high : {false, true}) { auto* b = new QPushButton(high ? tr("Highest") : tr("Lowest")); b->setObjectName(high ? "learnHigh" : "learnLow"); b->setCheckable(true); b->setWhatsThis(tr("Then play the key on your keyboard.")); bh->addWidget(b); connect(b, &QPushButton::toggled, this, [this, b, high](bool on) { if (on) if (auto* o = b->parentWidget()->findChild<QPushButton*>(high ? "learnLow" : "learnHigh")) o->setChecked(false); learnKey(on ? b : nullptr, high); }); }
+      f.num(tr("Floating split below"), &Strip::floatLow, 0, 12); f.num(tr("Floating split above"), &Strip::floatHigh, 0, 12); if (owner && owner->kind != Node::Patch) f.pick(tr("Where patches overlap"), &Strip::keyOverride, {tr("Play both"), tr("Patch replaces"), tr("Add to the patch")}); }
     { Form<Strip> f(s_, formColumn(page, h, tr("Velocity")), key, get); f.num(tr("Softest"), &Strip::velLow, 1, 127); f.num(tr("Loudest"), &Strip::velHigh, 1, 127); f.num(tr("Offset at the softest"), &Strip::velLowOffset, -127, 127); f.num(tr("Offset at the loudest"), &Strip::velHighOffset, -127, 127); }
     h->addStretch();
   }
