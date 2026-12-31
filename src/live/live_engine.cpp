@@ -241,8 +241,8 @@ struct LiveEngine::Impl : AudioCallback {
       }
       i.file = s.file;
     }
-    for (auto& [id, v] : s.params) if (auto it = i.params.find(id); it == i.params.end() || it->second != v) i.p->setParam(id, v);
-    for (auto& [id, v] : i.params) if (!s.params.count(id)) if (ParamInfo pi; info(*i.p, id, pi)) i.p->setParam(id, pi.def);
+    for (auto& [id, v] : s.params) if (auto it = i.params.find(id); it == i.params.end() || it->second != v) { if (auto h = i.home.find(id); h != i.home.end()) h->second = v; i.p->setParam(id, v); }
+    if (!dynamic_cast<EditedAware*>(i.p.get())) for (auto& [id, v] : i.params) if (!s.params.count(id)) if (ParamInfo pi; info(*i.p, id, pi)) i.p->setParam(id, pi.def);
     i.params = s.params;
   }
   static bool info(const Processor& p, int id, ParamInfo& out) {
@@ -632,7 +632,7 @@ struct LiveEngine::Impl : AudioCallback {
   double beats = 0, samples = 0; int64_t lastCb = 0; int curFrame = 0, countLeft = 0; bool playing = false; uint64_t blockNo = 0;
   int8_t side[128][128];                                         // per split and held key: -1 below, 1 above
   int bankMsb[16] = {}, bankLsb[16] = {}; bool bankSeen[16] = {};
-  double clkFirst = 0, clkLast = 0, clkBeats = 0; int clkN = 0;
+  double clkFirst = 0, clkLast = 0, clkBeats = 0; int clkN = 0, clkPort = -1;
   struct { double ph = 0, f = 1000; float g = 0; } clicks[4]; Smooth masterS, muteS; float recGate = 0;
   Graph* g = nullptr;
 
@@ -803,6 +803,7 @@ struct LiveEngine::Impl : AudioCallback {
   }
   void clock(const In& i, double at) {
     if (!clockIn) return;
+    if (i.port != clkPort) { if (clkN && at - clkLast < sr) return; clkPort = i.port; clkN = 0; }   // one device leads until it is silent for a second
     if (i.st == 0xFA) { cmd = 1; clkBeats = 0; clkN = 0; }
     if (i.st == 0xFB) cmd = 3;
     if (i.st == 0xFC) cmd = 2;
@@ -1186,11 +1187,11 @@ struct LiveEngine::Impl : AudioCallback {
     recOn = true; recLost = false; err.clear();
     recTh = std::thread([this, f] {
       std::vector<Pair> b(8192); auto put = [&](size_t n) { if (n && !recLost && !f->write(&b[0].l, n)) { recLost = true; recOn = false; } };
-      for (bool more = true; more;) {
+      int round = 0; for (bool more = true; more;) {
         more = recOn; const uint32_t was = blocks; size_t n = 0;
         do { for (n = 0; n < b.size() && rec.pop(b[n]);) ++n; put(n); } while (n);
         if (!more) { for (int k = 0; k < 20 && blocks == was && rendering.test(); ++k) std::this_thread::sleep_for(std::chrono::milliseconds(1)); for (n = 0; n < b.size() && rec.pop(b[n]);) ++n; put(n); }
-        else std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        else { std::this_thread::sleep_for(std::chrono::milliseconds(20)); if (++round % 100 == 0) f->checkpoint(); }
       }
       f->close();
     });
@@ -1235,6 +1236,8 @@ LiveSettings& LiveEngine::settings() { return d->set; }
 
 void LiveEngine::release(const std::string& port) { In i; i.kind = In::Gone; i.port = (int16_t)d->ports.id(port); i.t = d->offline ? 0 : nowNs(); d->evq.push(i); }
 void LiveEngine::captured(const std::string& strip, int slot, const Bytes& state) { if (auto i = d->instOf(strip, slot)) i->state = state; }
+void LiveEngine::captured(const std::string& strip, int slot, const std::map<int, float>& params) { if (auto i = d->instOf(strip, slot)) i->params = params; }
+void LiveEngine::settled(const std::string& strip, int slot, int param, float v) { if (auto i = d->instOf(strip, slot)) if (auto h = i->home.find(param); h != i->home.end()) h->second = v; }
 void LiveEngine::midi(const MidiIn& m) { midi(m, d->offline ? 0 : nowNs()); }
 void LiveEngine::midi(const MidiIn& m, int64_t t) {
   if (m.status < 0x80) return;
@@ -1346,7 +1349,9 @@ void LiveEngine::resetControl(const std::string& uid) {
   c->st->fromHw = false; c->st->picked = false;
 }
 bool LiveEngine::takeMoved() {
-  bool any = d->moved.exchange(false);
+  bool any = d->moved.exchange(false), late = false;
+  for (auto& [k, s] : d->states) for (auto& [n, i] : s->inst) if (auto* e = dynamic_cast<EditedAware*>(i->p.get())) late |= e->serviceRestart();
+  if (late && d->graph) d->build(false);   // other delays to even out
   for (auto& [k, s] : d->states) for (auto& [n, i] : s->inst) if (auto* e = dynamic_cast<EditedAware*>(i->p.get()); e && e->takeEdited()) { any = true; for (auto& [id, v] : i->home) v = i->p->getParam(id); }
   return any;
 }

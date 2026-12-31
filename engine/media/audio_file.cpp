@@ -319,6 +319,12 @@ struct WavWriter : AudioWriter {
     const auto done = drwav_write_pcm_frames(&w, n, tmp.data()); framesWritten += done;
     return done == n;
   }
+  void checkpoint() override {
+    if (!open) return;
+    auto* f = (FILE*)w.pUserData; const uint64_t data = w.dataChunkDataSize, at = w.dataChunkDataPos - 4; if (w.dataChunkDataPos < 40 || at > 1 << 16) return;
+    auto put = [&](long pos, uint64_t v) { uint8_t b[4]; for (int i = 0; i < 4; ++i) b[i] = (uint8_t)(std::min<uint64_t>(v, 0xffffffffu) >> (8 * i)); if (!std::fseek(f, pos, SEEK_SET)) std::fwrite(b, 1, 4, f); };
+    put(4, at - 4 + data); put((long)at, data); std::fseek(f, 0, SEEK_END); std::fflush(f);
+  }
   bool close() override {
     if (open) { drwav_uninit(&w); open = false; }
     return true;

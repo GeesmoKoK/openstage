@@ -275,6 +275,12 @@ static void outside() {   // two patches play the same synth outside
   r.e.selectPatch("a"); r.run(0.05); out.clear(); r.e.resendPrograms("other"); r.run(0.01); CHECK(out.empty(), "not to others"); r.e.resendPrograms("synth"); r.run(0.01); CHECK(out.size() == 1 && out[0] == (std::vector<uint8_t>{0xC0, 5}), "program once more: %zu", out.size());
   std::mutex mx; int got = 0; r.e.setMidiOutDirect([&](const std::string&, const uint8_t*, size_t) { std::lock_guard<std::mutex> l(mx); ++got; }); std::vector<float> z(512); const float* in[2] = {z.data(), z.data()}; float* o[2] = {z.data(), z.data()}; r.m(0x90, 62, 100); r.e.render(in, 2, o, 2, 512); for (int i = 0; i < 500; ++i) { { std::lock_guard<std::mutex> l(mx); if (got) break; } std::this_thread::sleep_for(std::chrono::milliseconds(10)); } r.e.setMidiOutDirect(nullptr); CHECK(got == 1, "sent without the window: %d", got);
 }
+static void cutoff(const std::string& tmp) {   // a recording that nobody closed; clocks of two devices
+  { auto w = sonora::createAudioWriter(tmp + "/cut.wav", {}); std::vector<float> x(2 * 4800, 0.25f); CHECK(w && w->write(x.data(), 4800), "writes"); w->checkpoint(); std::filesystem::copy_file(tmp + "/cut.wav", tmp + "/copy.wav", std::filesystem::copy_options::overwrite_existing);
+    std::vector<std::vector<float>> got; int sr = 0; CHECK(sonora::readWholeFile(tmp + "/copy.wav", got, sr) && got.size() == 2 && got[0].size() == 4800 && std::fabs(got[1][4799] - 0.25f) < 1e-4, "complete so far"); w->write(x.data(), 4800); w->close(); CHECK(sonora::readWholeFile(tmp + "/cut.wav", got, sr) && got[0].size() == 9600 && std::fabs(got[0][9599] - 0.25f) < 1e-4, "and goes on"); }
+  Rig r; Rig::node(*r.setA, Node::Patch, "p"); r.go("p"); r.block = 100; r.m(0xFA, 0, 0); for (int i = 0; i < 96; ++i) { r.m(0xF8, 0, 0); r.run(600 / SR); r.m(0xF8, 0, 0, "other"); r.run(600 / SR); } CHECK(std::fabs(r.e.tempo() - 100) < 0.5, "one clock leads: %f", r.e.tempo());
+  r.run(1.2); for (int i = 0; i < 96; ++i) { r.m(0xF8, 0, 0, "other"); r.run(1000 / SR); } CHECK(std::fabs(r.e.tempo() - 120) < 0.5, "then the other: %f", r.e.tempo());
+}
 static void tails() {   // the time limit for the previous patch does not hold for instruments, unless they would never end
   for (int kind : {0, 1}) {
     Rig r; auto& a = Rig::node(*r.setA, Node::Patch, "a"); Rig::node(*r.setA, Node::Patch, "b"); auto& s = Rig::strip(a, StripType::Instrument, "s"); if (kind) { Slot f; f.id = "osg.transpose"; if (!sonora::ProcessorRegistry::create(f.id)) f.id = "osg.arp"; s.midiFx.push_back(f); }
@@ -449,7 +455,7 @@ static void stress() {
 int main(int argc, char** argv) {
   QCoreApplication app(argc, argv); std::setlocale(LC_NUMERIC, "C");
   const auto tmp = std::filesystem::temp_directory_path() / ("openstage-live-" + newUid()); std::filesystem::create_directories(tmp);
-  if (argc < 2) { levels(); routing(); notes(); overrides(); patchChange(); programs(); steps(); reloads(); layers(); edited(); lost(); ahead(); tails(); hosted(); outside(); looptempo(); controls(); clocks(); audioIn(tmp.string()); tunerMute(); alias(); }
+  if (argc < 2) { levels(); routing(); notes(); overrides(); patchChange(); programs(); steps(); reloads(); layers(); edited(); lost(); ahead(); tails(); hosted(); outside(); cutoff(tmp.string()); looptempo(); controls(); clocks(); audioIn(tmp.string()); tunerMute(); alias(); }
   stress();
   std::filesystem::remove_all(tmp);
   std::puts(fails ? "live FAILED" : "live ok"); return fails != 0;

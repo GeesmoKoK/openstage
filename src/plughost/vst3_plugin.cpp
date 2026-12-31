@@ -124,7 +124,7 @@ struct RtParams final : IParameterChanges
 } // namespace
 
 // ---------------------------------------------------------------------------------------------
-struct Vst3Plugin::Impl final : IComponentHandler
+struct Vst3Plugin::Impl final : IComponentHandler, IComponentHandler2
 {
     VST3::Hosting::Module::Ptr module;
     IPtr<PlugProvider> provider;
@@ -178,10 +178,15 @@ struct Vst3Plugin::Impl final : IComponentHandler
     }
     tresult PLUGIN_API endEdit (ParamID) override { return kResultOk; }
     tresult PLUGIN_API restartComponent (int32 flags) override { owner->restart_.fetch_or (flags); return kResultOk; }
+    tresult PLUGIN_API setDirty (TBool on) override { if (on) owner->dirty_.store (true); return kResultOk; }
+    tresult PLUGIN_API requestOpenEditor (FIDString) override { return kNotImplemented; }
+    tresult PLUGIN_API startGroupEdit() override { return kResultOk; }
+    tresult PLUGIN_API finishGroupEdit() override { return kResultOk; }
     tresult PLUGIN_API queryInterface (const TUID iid, void** obj) override
     {
         QUERY_INTERFACE (iid, obj, FUnknown::iid, IComponentHandler)
         QUERY_INTERFACE (iid, obj, IComponentHandler::iid, IComponentHandler)
+        QUERY_INTERFACE (iid, obj, IComponentHandler2::iid, IComponentHandler2)
         *obj = nullptr; return kNoInterface;
     }
     uint32 PLUGIN_API addRef() override { return 1; }
@@ -340,7 +345,7 @@ std::unique_ptr<Vst3Plugin> Vst3Plugin::load (const PluginInfo& info, double sr,
     s.buildMidiMap();
     if (! s.activate (err)) return nullptr;
     p->restart_ = 0;                                       // whatever it announced while loading is already taken into account
-    p->edited_ = false;
+    p->edited_ = p->dirty_ = false;
     return p;
 }
 
@@ -360,11 +365,13 @@ bool Vst3Plugin::reconfigure (double sr, int maxBlock)
     return d->activate (e);
 }
 
-void Vst3Plugin::applyRestart (int flags)
+bool Vst3Plugin::applyRestart (int flags)
 {
+    if (flags & (kReloadComponent | kParamValuesChanged)) syncController();   // else it answers with values from before ours
     if (flags & (kReloadComponent | kIoChanged | kLatencyChanged)) reconfigure (d->sr, d->maxBlock);
     if (flags & kMidiCCAssignmentChanged) { std::lock_guard<std::mutex> l (d->procMx); d->buildMidiMap(); }
     if (flags & (kReloadComponent | kParamValuesChanged)) d->readValues();
+    return flags & kParamValuesChanged;
 }
 
 void Vst3Plugin::setParam (uint32_t id, double v)

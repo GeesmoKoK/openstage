@@ -170,6 +170,7 @@ PluginWindow::PluginWindow(Session& s, const QString& strip, int slot, QWidget* 
 PluginWindow::~PluginWindow() { if (native_) native_->close(); }
 bool PluginWindow::alive() const { auto* x = s_.slot(strip_.toStdString(), slot_); return x && x->id == id_; }
 QString PluginWindow::presetDir() const { QString k = q(id_); k.replace(QRegularExpression("[^A-Za-z0-9._-]"), "_"); return dataDir("presets/" + k); }
+static QString presetName(const QString& name) { QString n = name.trimmed(); n.remove(QRegularExpression("[/\\\\:*?\"<>|]")); return n; }
 QStringList PluginWindow::presets() const { QStringList l; for (auto& f : QDir(presetDir()).entryInfoList({"*.json"}, QDir::Files, QDir::Name)) l << f.completeBaseName(); return l; }
 
 QWidget* PluginWindow::paramWidget(const sonora::ParamInfo& pi, const QString& shown, bool drawbar) {
@@ -209,11 +210,13 @@ void PluginWindow::build() {
   for (const int by : {-1, 1}) { auto* b = new QToolButton; b->setArrowType(by < 0 ? Qt::LeftArrow : Qt::RightArrow); b->setObjectName(by < 0 ? "previousPreset" : "nextPreset"); b->setAccessibleName(by < 0 ? tr("Previous preset") : tr("Next preset")); b->setToolTip(b->accessibleName()); h->addWidget(b);
     connect(b, &QToolButton::clicked, this, [this, by] { const int n = preset_->count() - 1, i = preset_->currentIndex(); if (n < 1) return; const int to = i < 1 ? (by > 0 ? 1 : n) : std::clamp(i + by, 1, n); if (to != i) { preset_->setCurrentIndex(to); loadPreset(preset_->currentText()); } }); }
   auto* more = toolButton("folder", tr("Preset menu"), tr("Save, import or return to the default settings.")); more->setPopupMode(QToolButton::InstantPopup); auto* m = new QMenu(more); more->setMenu(m); h->addWidget(more);
-  m->addAction(tr("Save preset..."), this, [this, fill] { auto* in = new QInputDialog(this); in->setAttribute(Qt::WA_DeleteOnClose); in->setWindowTitle(tr("Save preset")); in->setLabelText(tr("Name:")); connect(in, &QInputDialog::textValueSelected, this, [this, fill](const QString& n) { savePreset(n); fill(); }); in->open(); });
+  m->addAction(tr("Save preset..."), this, [this, fill] { auto* in = new QInputDialog(this); in->setAttribute(Qt::WA_DeleteOnClose); in->setWindowTitle(tr("Save preset")); in->setLabelText(tr("Name:")); connect(in, &QInputDialog::textValueSelected, this, [this, fill](const QString& n) {
+    if (!presets().contains(presetName(n), Qt::CaseInsensitive)) { savePreset(n); return fill(); }
+    auto* ask = new QMessageBox(QMessageBox::Question, tr("Save preset"), tr("There is a preset %1 already. Replace it?").arg(presetName(n)), QMessageBox::Yes | QMessageBox::Cancel, this); ask->setObjectName("replacePreset"); ask->setAttribute(Qt::WA_DeleteOnClose); connect(ask, &QMessageBox::finished, this, [this, fill, n](int r) { if (r == QMessageBox::Yes) { savePreset(n); fill(); } }); ask->open(); }); in->open(); });
   auto* gone = m->addAction(tr("Delete preset"), this, [this, fill] { const QString n = preset_->currentText(); if (preset_->currentIndex() < 1) return; auto* ask = new QMessageBox(QMessageBox::Question, tr("Delete preset"), tr("Delete the preset %1? The sound stays as it is.").arg(n), QMessageBox::Yes | QMessageBox::Cancel, this); ask->setAttribute(Qt::WA_DeleteOnClose); connect(ask, &QMessageBox::finished, this, [this, fill, n](int r) { if (r == QMessageBox::Yes) { QFile::remove(presetDir() + "/" + n + ".json"); fill(); } }); ask->open(); });
   m->addSeparator(); m->addAction(tr("Copy settings"), this, [this] { copied = {id_, settings()}; }); auto* put = m->addAction(tr("Paste settings"), this, [this] { if (copied.first == id_) apply(copied.second, tr("Paste settings")); });
   connect(m, &QMenu::aboutToShow, this, [this, gone, put] { gone->setEnabled(preset_->currentIndex() > 0); put->setEnabled(copied.first == id_); }); m->addSeparator();
-  m->addAction(tr("Default settings"), this, [this, st] { if (!proc_) return; s_.edit(tr("Default settings"), [&] { for (int i = 0; i < proc_->paramCount(); ++i) { const auto p = proc_->paramInfo(i); proc_->setParam(p.id, p.def); } if (auto* y = s_.slot(st, slot_)) { y->params.clear(); y->preset.clear(); } }); });
+  m->addAction(tr("Default settings"), this, [this, st] { if (!proc_) return; auto* own = dynamic_cast<EditedAware*>(proc_.get()); const bool hosted = own && own->ownsState(); if (auto* y = s_.slot(st, slot_); y && hosted) for (int i = 0; i < proc_->paramCount(); ++i) { const int id = proc_->paramInfo(i).id; y->params.try_emplace(id, proc_->getParam(id)); }   /* for undo */ s_.edit(tr("Default settings"), [&] { for (int i = 0; i < proc_->paramCount(); ++i) { const auto p = proc_->paramInfo(i); proc_->setParam(p.id, p.def); if (auto* y = s_.slot(st, slot_); y && hosted) y->params[p.id] = p.def; } if (auto* y = s_.slot(st, slot_)) { if (!hosted) y->params.clear(); y->preset.clear(); } }); });
   if (id_.rfind("vst3:", 0) == 0) m->addAction(tr("Import .vstpreset..."), this, [this] { const auto f = QFileDialog::getOpenFileName(this, {}, {}, tr("VST3 presets (*.vstpreset)")); if (!f.isEmpty()) openPresetFile(f); });
   h->addStretch(); v->addWidget(head);
   if (!proc_) { auto* l = new QLabel(tr("This plug-in is not running. It may be missing on this computer; its settings are kept.")); l->setContentsMargins(16, 24, 16, 24); v->addWidget(l); return; }
@@ -306,7 +309,7 @@ QJsonObject PluginWindow::settings() {
 }
 void PluginWindow::turn(int id, float v) { const auto st = strip_.toStdString(); if (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) s_.setGroupParam(st, slot_, id, v); else s_.setParam(st, slot_, id, v); }   // Shift: the whole group
 bool PluginWindow::savePreset(const QString& name) {
-  QString n = name.trimmed(); n.remove(QRegularExpression("[/\\\\:*?\"<>|]")); auto* y = s_.slot(strip_.toStdString(), slot_); if (n.isEmpty() || n.startsWith('.') || !y) return false;
+  const QString n = presetName(name); auto* y = s_.slot(strip_.toStdString(), slot_); if (n.isEmpty() || n.startsWith('.') || !y) return false;
   auto o = settings(); o.remove("preset");
   QSaveFile f(presetDir() + "/" + n + ".json"); if (!f.open(QIODevice::WriteOnly) || f.write(QJsonDocument(o).toJson()) < 0 || !f.commit()) return false;
   y->preset = n.toStdString(); return true;
@@ -323,6 +326,6 @@ void PluginWindow::apply(const QJsonObject& o, const QString& title) {
     if (proc_ && !state.isEmpty()) proc_->loadState(y->state.data(), y->state.size());
   });
 }
-void PluginWindow::openPresetFile(const QString& path) { QFile f(path); if (!f.open(QIODevice::ReadOnly) || !proc_) return; const auto b = f.readAll(); s_.edit(tr("Preset %1").arg(QFileInfo(path).completeBaseName()), [&] { if (proc_->loadState(reinterpret_cast<const uint8_t*>(b.constData()), size_t(b.size()))) if (auto* y = s_.slot(strip_.toStdString(), slot_)) { y->params.clear(); y->preset = QFileInfo(path).completeBaseName().toStdString(); } }); }
+void PluginWindow::openPresetFile(const QString& path) { QFile f(path); if (!f.open(QIODevice::ReadOnly) || !proc_) return; const auto b = f.readAll(); s_.captureStates(); s_.edit(tr("Preset %1").arg(QFileInfo(path).completeBaseName()), [&] { if (proc_->loadState(reinterpret_cast<const uint8_t*>(b.constData()), size_t(b.size()))) if (auto* y = s_.slot(strip_.toStdString(), slot_)) { y->state.assign(b.begin(), b.end()); y->params.clear(); y->preset = QFileInfo(path).completeBaseName().toStdString(); } }); }
 
 }  // namespace osg::ui

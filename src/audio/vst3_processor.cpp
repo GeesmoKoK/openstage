@@ -29,7 +29,7 @@ void Vst3Processor::prepare(double sampleRate, int maxBlock) {
     if (sampleRate != sr_ || maxBlock > plugin_->maxBlock()) plugin_->reconfigure(sampleRate, maxBlock);
   } else {
     const auto info = PluginScanner::instance().find(uid_);
-    absent_ = !info;
+    absent_ = !info; loaded_ = std::chrono::steady_clock::now();
     if (!info) { error_ = "plug-in not installed (VST3 " + uid_ + ")"; return; }
     std::string err;
     plugin_ = pro::Vst3Plugin::load(*info, sampleRate, maxBlock, err);
@@ -93,6 +93,7 @@ bool Vst3Processor::loadState(const uint8_t* buf, size_t n) {
   kept_.assign(buf, buf + n);
   useKept_ = true;
   if (!plugin_) return true;  // kept for the day the plugin is back
+  loaded_ = std::chrono::steady_clock::now();
   if (!plugin_->setState(kept_)) { error_ = plugin_->info().name + ": the plug-in did not accept its saved state"; return false; }
   useKept_ = false;
   latency_ = plugin_->latencySamples();
@@ -100,14 +101,17 @@ bool Vst3Processor::loadState(const uint8_t* buf, size_t n) {
 }
 
 bool Vst3Processor::takeEdited() {
-  if (!plugin_ || !plugin_->takeEdited()) return false;
+  if (!plugin_ || !(plugin_->takeEdited() | std::exchange(changed_, false))) return false;
   useKept_ = false;
   return true;
 }
 
 bool Vst3Processor::serviceRestart() {
   if (!plugin_) return false;
-  if (const int flags = plugin_->takeRestart()) plugin_->applyRestart(flags);
+  const int flags = plugin_->takeRestart(); bool news = plugin_->takeDirty();
+  if (flags) { news |= plugin_->applyRestart(flags); plugin_->takeRestart(); }   // what it says while that is done is part of it
+  // Many report the state that we have just given them: that is no change of the concert.
+  if (news && std::chrono::steady_clock::now() - loaded_ > std::chrono::seconds(2)) changed_ = true;
   const int now = plugin_->latencySamples();
   if (now == latency_) return false;
   latency_ = now;

@@ -274,7 +274,7 @@ void Session::moveSlot(const std::string& from, int slotNo, const std::string& t
 }
 void Session::setParam(const std::string& uid, int i, int param, float v) {
   if (!slot(uid, i)) return;
-  if (auto p = engine.processor(uid, i)) p->setParam(param, v);
+  if (auto p = engine.processor(uid, i)) { if (auto* own = dynamic_cast<EditedAware*>(p.get()); own && own->ownsState()) slot(uid, i)->params.try_emplace(param, p->getParam(param)); /* for undo */ p->setParam(param, v); engine.settled(uid, i, param, v); }
   edit(tr("Change %1").arg(q(slot(uid, i)->name)), [&] { slot(uid, i)->params[param] = v; }, QString("param:%1:%2:%3").arg(q(uid)).arg(i).arg(param));
   Mapping m; m.kind = Mapping::Plugin; m.strip = uid; m.slot = i; m.paramId = param; emit touched(m);
 }
@@ -340,6 +340,7 @@ void Session::captureStates() {
         auto p = engine.processor(s->uid, i); auto* own = dynamic_cast<EditedAware*>(p.get());
         if (!own || !own->ownsState()) continue;
         if (const size_t need = p->saveState(nullptr, 0)) { Bytes b(need); b.resize(p->saveState(b.data(), b.size())); newState(s->uid, i, std::move(b)); }
+        if (!sl->params.empty()) { for (auto& [id, v] : sl->params) v = p->getParam(id); engine.captured(s->uid, i, sl->params); }   // else they would undo what was set in its own window
       }
     }
     for (auto& c : n.children) walk(*c);

@@ -1,5 +1,6 @@
 // VST3 plugin as an engine Processor, id "vst3:<uid>". A plugin that is not installed keeps its state and passes audio.
 #pragma once
+#include <chrono>
 #include <mutex>
 #include "plughost/vst3_plugin.h"
 #include "sonora/processor.h"
@@ -29,10 +30,10 @@ class Vst3Processor : public sonora::Processor, public osg::EditedAware {
   const std::string& error() const { return error_; }        // why it is not running / its state was refused; "" if all is well
   bool ownsState() const override { return plugin_ && !useKept_; }    // false: saveState() only returns what loadState() was given
   bool takeEdited() override;                                         // edited in its own window since the last call
-  bool serviceRestart();                                     // handles restartComponent; true = latency changed, rebuild the graph
+  bool serviceRestart() override;                            // handles restartComponent; true = latency changed, rebuild the graph
 
  private:
-  bool absent_ = false;
+  bool absent_ = false, changed_ = false; std::chrono::steady_clock::time_point loaded_{};
   std::string uid_, error_;
   std::unique_ptr<pro::Vst3Plugin> plugin_;
   std::vector<int> visible_;    // indices into plugin_->params()

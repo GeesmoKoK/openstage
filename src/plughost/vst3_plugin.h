@@ -67,13 +67,14 @@ public:
     bool setState (const Blob& in);           // getState() blob or the contents of a .vstpreset file
     bool reconfigure (double sampleRate, int maxBlock);
     int takeRestart() { return restart_.exchange (0); }   // pending Steinberg::Vst::RestartFlags from the plugin
-    void applyRestart (int flags);
+    bool applyRestart (int flags);                        // true: its values are others now
 
     // ---- parameters (normalized) ----
     const std::vector<PluginParam>& params() const;
     void setParam (uint32_t id, double normalized);       // any thread, RT-safe; applied at the next process()
     double getParam (uint32_t id) const;                  // any thread, RT-safe
     void syncController();                                // UI thread: shows processor/automation changes in the editor
+    bool takeDirty() { return dirty_.exchange (false); }   // it says that its state changed
     bool takeEdited() { return edited_.exchange (false); } // the user changed something in the plugin's own editor
 
     Steinberg::IPlugView* createEditorView();             // UI thread; caller owns (release())
@@ -90,7 +91,7 @@ private:
     struct Impl;
     std::unique_ptr<Impl> d;
     PluginInfo info_;
-    std::atomic<bool> allNotesOff_ { false }, edited_ { false };
+    std::atomic<bool> allNotesOff_ { false }, edited_ { false }, dirty_ { false };
     std::atomic<int> restart_ { 0 };
 };
 

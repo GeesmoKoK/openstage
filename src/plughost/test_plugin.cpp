@@ -27,9 +27,19 @@ public:
         addAudioInput (STR16 ("Sidechain"), SpeakerArr::kMono, kAux, 0);
         addAudioOutput (STR16 ("Out"), SpeakerArr::kStereo);
         parameters.addParameter (STR16 ("Gain"), STR16 ("x"), 0, 1.0, ParameterInfo::kCanAutomate, 7);
+        parameters.addParameter (STR16 ("Own Preset"), nullptr, 0, 0, ParameterInfo::kCanAutomate, 9);
         return kResultOk;
     }
-    uint32 PLUGIN_API getLatencySamples() override { return 64; }
+    // Half: loads a sound of its own and says so. Full: only says that its state changed, with another latency.
+    tresult PLUGIN_API setParamNormalized (ParamID id, ParamValue v) override
+    {
+        const bool now = id == 9 && v != getParamNormalized (9);
+        const tresult r = SingleComponentEffect::setParamNormalized (id, v);
+        if (now && v > 0 && v < 1) { gain = 0.25; SingleComponentEffect::setParamNormalized (7, gain); if (componentHandler) componentHandler->restartComponent (kParamValuesChanged); }
+        if (now && v == 1) { latency = 128; setDirty (true); if (componentHandler) componentHandler->restartComponent (kLatencyChanged); }
+        return r;
+    }
+    uint32 PLUGIN_API getLatencySamples() override { return latency; }
     tresult PLUGIN_API process (ProcessData& d) override
     {
         if (auto* pc = d.inputParameterChanges)
@@ -52,7 +62,7 @@ public:
     }
 
 private:
-    double gain = 1.0;
+    double gain = 1.0; uint32 latency = 64;
 };
 
 #ifdef TRAM_TEST_CRASH

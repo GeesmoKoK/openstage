@@ -50,6 +50,8 @@ class LiveEngine {
   void midi(const MidiIn&);
   void release(const std::string& port);                                 // the device is gone: what it holds is let go
   void captured(const std::string& strip, int slot, const Bytes& state);  // read from the plug-in just now: must not be loaded into it again
+  void captured(const std::string& strip, int slot, const std::map<int, float>& params);
+  void settled(const std::string& strip, int slot, int param, float v);   // set by hand: a mapped parameter returns to this
   void midi(const MidiIn&, int64_t timeNs);   // steady clock; offline: from the start of the next render()
   // MIDI for external instruments within a millisecond, on a thread of its own instead of from poll(). nullptr = back to midiOut.
   void setMidiOutDirect(std::function<void(const std::string& port, const uint8_t*, size_t)>);

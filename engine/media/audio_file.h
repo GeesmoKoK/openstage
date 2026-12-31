@@ -34,6 +34,7 @@ class AudioWriter {
   virtual ~AudioWriter() = default;
   virtual bool write(const float* interleaved, size_t frames) = 0;
   virtual bool close() = 0;
+  virtual void checkpoint() {}      // makes the file complete as it is now, in case the program ends without close()
   int64_t framesWritten = 0;
 };
 std::unique_ptr<AudioWriter> createAudioWriter(const std::string& path, const WriterSpec& spec, std::string* err = nullptr);

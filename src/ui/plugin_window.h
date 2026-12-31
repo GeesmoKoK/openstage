@@ -17,7 +17,7 @@ class PluginWindow : public QWidget {
   ~PluginWindow() override;
   void turn(int param, float v);
   QJsonObject settings(); void apply(const QJsonObject& settings, const QString& title);   // what a preset holds
-  bool savePreset(const QString& name); void loadPreset(const QString& name); QStringList presets() const; void openPresetFile(const QString& path);
+  bool savePreset(const QString& name); void loadPreset(const QString& name); QStringList presets() const; QString presetDir() const; void openPresetFile(const QString& path);
   void loadFile(const QString& path);
  protected:
   void dragEnterEvent(QDragEnterEvent*) override; void dropEvent(QDropEvent*) override;
@@ -26,7 +26,7 @@ class PluginWindow : public QWidget {
   bool alive() const;                    // the slot still holds the same processor
   void nativeEditor();
  private:
-  void build(); void refresh(); QString presetDir() const;
+  void build(); void refresh();
   QWidget* paramWidget(const sonora::ParamInfo&, const QString& shown, bool drawbar);
   Session& s_; const QString strip_; const int slot_; std::string id_;
   std::shared_ptr<sonora::Processor> proc_;
