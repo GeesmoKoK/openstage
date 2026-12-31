@@ -217,6 +217,8 @@ static void patchChange() {
   // defer
   b.instantSilence = false; b.defer = true; r.m(0x90, 60, 127); r.run(0.1); r.e.selectPatch("b"); r.run(0.1); CHECK(r.e.currentPatch() == "a" && r.e.pendingPatch() == "b", "deferred");
   r.m(0x90, 62, 127); r.m(0x80, 60, 0); r.run(0.1); CHECK(r.e.currentPatch() == "a" && r.has(62), "another key down"); r.m(0x80, 62, 0); r.run(0.05); r.e.poll(); CHECK(r.e.currentPatch() == "b" && r.e.pendingPatch().empty(), "after the last note");
+  r.e.selectPatch("a"); r.run(0.05); r.m(0xB0, 64, 127); r.m(0x90, 60, 127); r.m(0x80, 60, 0); r.run(0.05); r.e.selectPatch("b"); CHECK(r.e.currentPatch() == "b", "the pedal does not hold the change back"); r.m(0xB0, 64, 0); r.run(0.05);
+  r.e.selectPatch("a"); r.run(0.05); r.m(0x90, 60, 127); r.run(0.05); r.e.selectPatch("b", true); CHECK(r.e.currentPatch() == "b", "at once when chosen by hand"); r.m(0x80, 60, 0); r.run(0.05);
   // editing: instance survives, a deleted strip fades without a click
   const auto before = r.e.processor("sb", -1); auto& fx = findStrip(*r.root.children[0], "sb")->audioFx; Slot g; g.id = "sonora.utility"; fx.push_back(g); r.m(0x90, 60, 127); r.run(0.1); r.clear(); r.e.changed(); r.run(0.1);
   const auto u = r.e.processor("sb", 0); CHECK(r.e.processor("sb", -1) == before && r.has(72), "kept"); g.id = "sonora.gate"; g.bypass = true; fx.insert(fx.begin(), g); r.e.changed(); r.run(0.1); CHECK(r.e.processor("sb", 1) == u && u, "kept when its slot moves");
@@ -301,12 +303,12 @@ static void clocks() {
   r.e.selectPatch("p"); CHECK(r.e.tempo() == 90, "patch tempo"); r.e.selectPatch("q"); CHECK(r.e.tempo() == 90, "stays where the patch does not ask"); r.e.setTempo(101); r.e.selectPatch("p"); CHECK(r.e.tempo() == 90, "asked again"); r.e.selectPatch("q"); r.root.hasTempo = true; r.root.tempo = 77; r.e.changed(); CHECK(r.e.tempo() == 77, "the concert's when edited"); r.e.setTempo(120);
   r.e.perform(Action::Play); r.run(1); CHECK(r.e.playing() && std::fabs(r.e.beats() - 2) < 0.01, "beats %f", r.e.beats()); r.e.perform(Action::Stop); r.run(0.01); CHECK(!r.e.playing(), "stop");
   // metronome: accents on the bar, at the right moments
-  r.d->metronome.gain = 1; r.d->metronome.division = false; r.e.changed(); r.run(0.5); r.e.perform(Action::Metronome); r.e.perform(Action::Play); r.clear(); r.run(2.2);
+  r.d->metronome.gain = 1; r.d->metronome.division = false; r.e.changed(); r.run(0.3); r.e.perform(Action::Metronome); r.clear(); r.run(2.2);
   for (int k = 0; k < 4; ++k) { double e0 = 0, e1 = 0; const size_t at = (size_t)(k * 0.5 * SR); for (size_t i = 0; i < 480; ++i) { e1 += std::fabs(r.o[0][at + i]); if (at) e0 += std::fabs(r.o[0][at - 480 + i]); } CHECK(e1 > 50 && e0 < 0.01, "click %d: %f before %f", k, e1, e0); }
   CHECK(r.amp(hz(91), 0.0001, 0.05) > 3 * r.amp(hz(91), 0.5, 0.55), "bar click is another note"); r.e.perform(Action::Metronome); r.e.perform(Action::Stop); r.run(0.5);
   r.e.settings().countIn = true; r.e.poll(); r.e.perform(Action::Play); r.run(1.9); CHECK(r.e.beats() < 0, "count-in %f", r.e.beats()); r.run(0.6); CHECK(std::fabs(r.e.beats() - 1) < 0.01, "then from one %f", r.e.beats()); r.e.perform(Action::Stop); r.run(0.01);
   // MIDI clock at 100 bpm, block-accurate
-  r.block = 100; r.m(0xFA, 0, 0); for (int i = 0; i < 96; ++i) { r.m(0xF8, 0, 0); r.run(1200 / SR); } CHECK(std::fabs(r.e.tempo() - 100) < 0.2 && r.e.playing(), "clock %f", r.e.tempo()); CHECK(std::fabs(r.e.beats() - 4) < 0.05, "in step %f", r.e.beats()); r.m(0xFC, 0, 0); r.run(0.01); CHECK(!r.e.playing(), "clock stop");
+  r.block = 100; r.m(0xFA, 0, 0); for (int i = 0; i < 96; ++i) { r.m(0xF8, 0, 0); r.run(1200 / SR); } CHECK(std::fabs(r.e.tempo() - 100) < 0.2 && r.e.playing(), "clock %f", r.e.tempo()); CHECK(std::fabs(r.e.beats() - 4) < 0.05, "in step %f", r.e.beats()); r.m(0xFC, 0, 0); r.run(0.01); CHECK(!r.e.playing(), "clock stop"); r.e.setMidiClockIn(false); r.m(0xFA, 0, 0); r.run(0.01); CHECK(!r.e.playing(), "clock ignored"); r.e.setMidiClockIn(true);
   // tuning
   r.block = 128; r.e.selectPatch("p"); r.root.hasTuning = true; r.root.tuningMode = 1; r.root.rootKey = 2; r.root.tuning[7] = 50; r.e.changed(); r.m(0x90, 69, 127); r.m(0x90, 62, 127); r.run(0.6);
   CHECK(std::fabs(r.amp(440 * std::pow(2, 0.5 / 12), -0.4) - AMP) < 0.005 && std::fabs(r.amp(hz(62), -0.4) - AMP) < 0.005, "scale tuning"); r.e.perform(Action::MasterTuning, 1); r.run(0.6); CHECK(std::fabs(r.amp(hz(63), -0.4) - AMP) < 0.005, "+100 cents"); s.ignoreTuning = true; r.e.changed(); r.run(0.6); CHECK(std::fabs(r.amp(hz(62), -0.4) - AMP) < 0.005, "ignored");

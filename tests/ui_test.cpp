@@ -188,6 +188,14 @@ static void round7() {
   QTemporaryDir d; QString e; const auto f = d.filePath("Seven.concert"); CHECK(s.save(f, &e) && !s.dirty()); s.engine.setControl("f7", .25f); s.engine.setControl("k7", .9f); CHECK(until([&] { return s.dirty(); })); const float g = s.engine.stripGain(met), v = s.engine.processor(own, -1)->getParam(s.root().mappings["k7"][0].paramId); CHECK(g != findStrip(s.root(), met)->gain);
   CHECK(s.save({}, &e) && !s.dirty()); wait(); CHECK(!s.dirty()); CHECK(s.engine.stripGain(met) == g); CHECK(s.open(f, &e)); wait(); CHECK(std::abs(findStrip(s.root(), met)->gain - g) < 1e-3f); s.selectNode(patch); CHECK(until([&] { auto p = s.engine.processor(own, -1); return p && std::abs(p->getParam(s.root().mappings["k7"][0].paramId) - v) < 1e-3f; })); CHECK(!s.dirty());
 }
+static void round8() {
+  Rig r("Bare Stage"); auto& s = r.s; r.act("instrumentStrip"); const auto id = s.strip()->uid; CHECK(s.missing({"Keys"}).isEmpty()); CHECK(s.missing({}).contains("No MIDI device"));
+  s.edit("dev", [&] { s.strip()->device = "Old piano"; }); CHECK(s.missing({"Keys"}).contains("Old piano") && s.missing({"Old piano"}).isEmpty()); QSettings().setValue("midi/warn", false); CHECK(s.missing({}).isEmpty()); QSettings().remove("midi/warn");
+  // a plug-in that is not on this computer
+  s.edit("plug", [&] { auto& x = s.strip()->instrument; x = {}; x.id = "vst3:00000000000000000000000000000000"; x.name = "Gone Synth"; }); wait(); CHECK(s.slotProblem(id, -1).contains("not installed")); auto* b = r.w.strips->findChild<QWidget*>("slot:" + q(id) + ":-1"); CHECK(b && b->toolTip().contains("not installed")); auto* a = r.w.findChild<QLabel*>("alert"); CHECK(a && until([&] { return a->text().contains("Gone Synth"); }));
+  // settings
+  SettingsDialog d(s, &r.w); auto* c = d.findChild<QCheckBox*>("clockIn"); CHECK(c && c->isChecked()); if (c) { c->setChecked(false); CHECK(!QSettings().value("midi/clockIn").toBool()); s.engine.midi({"x", 0xFA, 0, 0}); wait(); CHECK(!s.engine.playing()); c->setChecked(true); }
+}
 static void stage() {
   Rig r("Keyboard Rig", true); auto* st = r.w.stage; r.act("modePerform"); CHECK(!r.w.patches->isVisible() && st->isVisible()); const auto kid = r.ctl(ControlType::Keyboard)->uid; const QRectF k = st->screenRect(q(kid)); const QPointF p(k.center().x(), k.bottom() - 8);
   mouse(st, QEvent::MouseButtonPress, p); CHECK(until([&] { return !r.s.engine.heldNotes(kid).empty(); })); float pk[2] = {}; CHECK(until([&] { r.s.engine.masterMeter(pk); return pk[0] > .001f; })); mouse(st, QEvent::MouseButtonRelease, p); CHECK(until([&] { return r.s.engine.heldNotes(kid).empty(); }));
@@ -220,7 +228,7 @@ static void windows() {
   std::map<QString, QString> used; for (auto* a : r.w.shortcuts->actions()) for (auto& k : a->shortcuts()) { auto& o = used[k.toString()]; if (!o.isEmpty()) { ++fails; std::printf("same key: %s %s\n", qPrintable(o), qPrintable(a->objectName())); } o = a->objectName(); } auto* np = r.w.action("newPatch"); CHECK(r.w.shortcuts->assign(np, QKeySequence("Ctrl+J")) && np->shortcut() == QKeySequence("Ctrl+J"));
 }
 int main(int argc, char** argv) {
-  static const std::vector<std::pair<const char*, void (*)()>> groups{{"patches", patchList}, {"round1", round1}, {"round2", round2}, {"round3", round3}, {"round4", round4}, {"round5", round5}, {"round6", round6}, {"round7", round7}, {"stage", stage}, {"layout", layoutMode}, {"strips", strips}, {"inspectors", inspectors}, {"files", files}, {"windows", windows}};
+  static const std::vector<std::pair<const char*, void (*)()>> groups{{"patches", patchList}, {"round1", round1}, {"round2", round2}, {"round3", round3}, {"round4", round4}, {"round5", round5}, {"round6", round6}, {"round7", round7}, {"round8", round8}, {"stage", stage}, {"layout", layoutMode}, {"strips", strips}, {"inspectors", inspectors}, {"files", files}, {"windows", windows}};
   qputenv("QT_QPA_PLATFORM", "offscreen"); QTemporaryDir home; for (auto [k, v] : {std::pair{"XDG_CONFIG_HOME", "/c"}, {"XDG_DATA_HOME", "/d"}}) { QDir().mkpath(home.path() + v); qputenv(k, (home.path() + v).toUtf8()); }
   QApplication app(argc, argv); app.setOrganizationName("OpenStage"); app.setApplicationName("OpenStage"); QSettings::setDefaultFormat(QSettings::IniFormat); app.setQuitOnLastWindowClosed(false);
   if (argc < 2) { std::vector<std::unique_ptr<QProcess>> ps; for (auto& g : groups) { ps.push_back(std::make_unique<QProcess>()); ps.back()->setProcessChannelMode(QProcess::ForwardedChannels); ps.back()->start(app.applicationFilePath(), {g.first}); }

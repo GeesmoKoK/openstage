@@ -156,6 +156,8 @@ void SettingsDialog::midiPage() {
   auto* f = new QFormLayout; v->addLayout(f); auto pick = [&](const QString& name, const QString& id, const QStringList& items, int now, std::function<void(int)> set) { auto* c = new QComboBox; c->addItems(items); c->setCurrentIndex(now); c->setAccessibleName(name); c->setObjectName(id); f->addRow(name, c); connect(c, &QComboBox::activated, this, [this, set](int i) { set(i); emit s_.changed(); }); };
   pick(tr("Middle C is written"), "middleC", {"C3", "C4"}, counting().middleC - 3, [](int i) { counting().middleC = 3 + i; QSettings().setValue("midi/middleC", 3 + i); });
   pick(tr("Programs are counted"), "programs", {tr("From 0 to 127"), tr("From 1 to 128")}, counting().programs, [this](int i) { counting().programs = s_.engine.settings().programBase = i; QSettings().setValue("midi/programs", i); });
+  auto tick = [&](const QString& name, const QString& id, const QString& key, std::function<void(bool)> set) { auto* c = new QCheckBox(name); c->setObjectName(id); c->setChecked(QSettings().value(key, true).toBool()); f->addRow(QString(), c); connect(c, &QCheckBox::toggled, this, [key, set](bool on) { QSettings().setValue(key, on); if (set) set(on); }); };
+  tick(tr("Follow MIDI clock, start and stop from devices"), "clockIn", "midi/clockIn", [this](bool on) { s_.engine.setMidiClockIn(on); }); tick(tr("Warn when a MIDI device is missing"), "midiWarn", "midi/warn", {});
   tabs->addTab(w, tr("MIDI"));
 }
 void showAbout(QWidget* parent) {

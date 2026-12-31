@@ -573,7 +573,7 @@ struct LiveEngine::Impl : AudioCallback {
       case Action::Continue: cmd = 3; return true;
       case Action::PlayStop: cmd = (v < 0 ? !playingA : v >= 0.5f) ? 1 : 2; return true;
       case Action::MasterMute: flip(muted); return true;
-      case Action::Metronome: flip(metroOn); return true;
+      case Action::Metronome: flip(metroOn); if (metroOn && !playingA && !cmd) cmd = 1; return true;   // the bar begins with the first click
       case Action::OctaveUp: octave = std::min(octave + 1, 4); return true;
       case Action::OctaveDown: octave = std::max(octave - 1, -4); return true;
       default: return false;
@@ -973,7 +973,8 @@ struct LiveEngine::Impl : AudioCallback {
           st.program = s.program; sendProgram(s, s.program);
         }
       } else if (e.tail) st.live = false;
-      held += st.nHeld + st.pedalNotes; tails |= e.tail && s.type < StripType::Aux && !st.finished;
+      held += st.nHeld;   // under the pedal the old patch rings on by itself
+      tails |= e.tail && s.type < StripType::Aux && !st.finished;
       if (!e.tail && st.solo && s.type <= StripType::Aux) { anySolo = true; if (s.type == StripType::Aux && s.input > 0) g->bus[(size_t)s.input]->solo = true; }
       if (s.type != StripType::Instrument && s.type != StripType::External) continue;
       if (const int b = st.tuneBend; b != st.sentTune && !e.tail) { st.sentTune = b; bendTo(s, 0, st.bend, 0); }
@@ -1174,7 +1175,7 @@ void LiveEngine::render(const float* const* in, int nIn, float* const* out, int 
 
 void LiveEngine::setConcert(ConcertDoc* c) { d->doc = c; d->pend.clear(); d->compare = false; d->kept.clear(); d->keptMix.clear(); d->rebuild(); }
 void LiveEngine::changed() { d->rebuild(); }
-void LiveEngine::selectPatch(const std::string& uid) { d->select(uid); }
+void LiveEngine::selectPatch(const std::string& uid, bool now) { d->select(uid, now); }
 std::string LiveEngine::currentPatch() const { return d->cur; }
 std::string LiveEngine::pendingPatch() const { return d->pend; }
 LiveSettings& LiveEngine::settings() { return d->set; }

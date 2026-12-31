@@ -7,6 +7,7 @@
 #include <QStandardPaths>
 #include <functional>
 #include "audio/vst3_processor.h"
+#include "audio/plugin_scanner.h"
 #include "format/concert_file.h"
 #include "library.h"
 
@@ -55,7 +56,7 @@ void Session::adopt(std::unique_ptr<ConcertDoc> d, bool asSaved) {
   engine.setConcert(doc_.get());
   const auto ps = patches(root());
   node_ = ps.empty() ? root().uid : ps[0]->uid;
-  if (!ps.empty()) engine.selectPatch(node_);
+  if (!ps.empty()) engine.selectPatch(node_, true);
   std::function<void(Node&)> rest = [&](Node& n) { for (auto& c : n.layout.controls) if (c.type == ControlType::PitchWheel) engine.setControl(c.uid, .5f); for (auto& k : n.children) rest(*k); }; rest(root());   // a bend wheel rests in the middle
   emit fileChanged(); emit changed(); emit selectionChanged(); emit liveChanged();
 }
@@ -155,7 +156,7 @@ void Session::checkSelection() {
   if (pathTo(root(), node_).empty()) {
     const auto live = engine.currentPatch(); const auto ps = patches(root());
     node_ = !pathTo(root(), live).empty() ? live : ps.empty() ? root().uid : ps[0]->uid;
-    if (!ps.empty() && node_ != live && node().kind == Node::Patch) engine.selectPatch(node_);
+    if (!ps.empty() && node_ != live && node().kind == Node::Patch) engine.selectPatch(node_, true);
   }
   if (focus_ == OnStrip && !strip()) { strip_.clear(); focus_ = OnNode; }
   QStringList keep; for (auto& c : controls_) if (control(c)) keep << c;
@@ -176,7 +177,7 @@ void Session::selectNode(const std::string& uid) {
   auto p = pathTo(root(), uid);
   if (p.empty()) return;
   node_ = uid; focus_ = OnNode; strip_.clear();
-  if (p.back()->kind == Node::Patch && engine.currentPatch() != uid) { engine.selectPatch(uid); emit liveChanged(); }
+  if (p.back()->kind == Node::Patch && engine.currentPatch() != uid) { engine.selectPatch(uid, true); emit liveChanged(); }
   emit selectionChanged();
 }
 void Session::selectStrip(const std::string& uid) { if (strip_ == uid && focus_ == OnStrip) return; strip_ = uid; focus_ = uid.empty() ? OnNode : OnStrip; emit selectionChanged(); }
@@ -326,9 +327,28 @@ void Session::openMidi() {
   ports_.start(4000);
 }
 QStringList Session::midiInputs() const { return inputs_; }
+QString Session::slotProblem(const std::string& strip, int at) {
+  auto* x = slot(strip, at); if (!x || x->id.rfind("vst3:", 0) != 0) return {};
+  if (!tram::PluginScanner::instance().find(x->id.substr(5))) return tr("%1 is not installed on this computer. Its settings are kept.").arg(q(x->name));
+  auto p = std::dynamic_pointer_cast<tram::Vst3Processor>(engine.processor(strip, at)); return p ? q(p->error()) : QString();
+}
+QString Session::missing(const QStringList& inputs) {
+  const auto path = livePath(); QStringList dead, away; bool keys = false; std::vector<std::string> named;
+  for (auto* n : path) for (auto& s : n->strips) {
+    keys |= s->type == StripType::Instrument || s->type == StripType::External; named.push_back(s->device);
+    auto look = [&](int i) { if (!slotProblem(s->uid, i).isEmpty()) dead << q(slot(s->uid, i)->name); }; look(-1);
+    for (int i = 0; i < int(s->audioFx.size()); ++i) look(i); for (int i = 0; i < int(s->midiFx.size()); ++i) look(100 + i);
+  }
+  const auto& screen = effectiveLayout(path).controls; for (auto& c : screen) named.push_back(c.hw.device);
+  for (auto& d : named) if (!d.empty() && !inputs.contains(q(d)) && std::none_of(screen.begin(), screen.end(), [&](auto& c) { return c.uid == d; })) away << q(d);
+  dead.removeDuplicates(); away.removeDuplicates(); QStringList out;
+  if (!dead.isEmpty()) out << tr("These plug-ins cannot play here: %1.").arg(dead.join(", "));
+  if (QSettings().value("midi/warn", true).toBool()) { if (inputs.isEmpty() && keys) out << tr("No MIDI device is connected."); else if (!away.isEmpty()) out << tr("Not connected: %1.").arg(away.join(", ")); }
+  return out.join(" ");
+}
 QStringList Session::midiOutputs() const { return outputs_; }
 void Session::loadSettings() {
-  QSettings s; auto& e = engine.settings(); e.programBase = counting().programs;
+  QSettings s; auto& e = engine.settings(); e.programBase = counting().programs; engine.setMidiClockIn(s.value("midi/clockIn", true).toBool());
   e.onPatch = OnPatch(s.value("live/onPatch", int(OnPatch::Keep)).toInt()); e.hwMove = HwMove(s.value("live/hwMove", int(HwMove::Jump)).toInt());
   e.silencePreviousSec = s.value("live/silence", 8.0).toDouble(); e.tuningCents = s.value("live/tuning", 0.0).toDouble();
   e.countIn = s.value("record/countIn", false).toBool(); e.recordBits = s.value("record/bits", 24).toInt();

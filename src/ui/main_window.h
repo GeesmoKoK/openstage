@@ -33,7 +33,7 @@ class MainWindow : public QMainWindow {
   void guard(std::function<void()> then);                // offers to save first
   void save(bool as, std::function<void()> then = {}); void saveWhere(const QString& title, const QString& name, const QString& ext, std::function<bool(const QString&, QString*)> write, std::function<void()> then = {});
   QString chooseBundle(const QString& title, const QString& ext); void tell(const QString& title, const QString& text);
-  Session& s_; Mode mode_ = EditMode, before_ = EditMode; uint32_t dropouts_ = 0; qint64 dropoutAt_ = -100000; std::string recordError_; qint64 recordErrorAt_ = -100000; QHash<int, int> typed_; int typeOctave_ = 0, typeVelocity_ = 90; std::string typeTo_; bool sure_ = false, maximized_ = false, clipStrip_ = false;
+  Session& s_; Mode mode_ = EditMode, before_ = EditMode; QString missing_; qint64 missingAt_ = -20000, missingLook_ = 0; uint32_t dropouts_ = 0; qint64 dropoutAt_ = -100000; std::string recordError_; qint64 recordErrorAt_ = -100000; QHash<int, int> typed_; int typeOctave_ = 0, typeVelocity_ = 90; std::string typeTo_; bool sure_ = false, maximized_ = false, clipStrip_ = false;
   QHash<QString, QAction*> acts_; QWidget* bar_; QScrollArea* scroll_; QTabBar* tabs_; AssignmentTable* table_; QWidget* middle_; QStackedWidget *left_, *bottom_; QSplitter *across_, *down_; QLabel *help_, *alert_, *load_, *now_; QWidget* lamp_; QDoubleSpinBox* tempo_; ValueControl* master_; Meter* meter_;
   QList<QPointer<PluginWindow>> plugins_; TunerWindow* tuner_ = nullptr; MidiMonitor* monitor_ = nullptr;
 };

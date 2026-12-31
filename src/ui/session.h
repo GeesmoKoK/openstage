@@ -76,6 +76,8 @@ class Session : public QObject {
   bool onStage = false;                               // nothing is saved by itself meanwhile
   void openMidi();
   QStringList midiInputs() const, midiOutputs() const;
+  QString slotProblem(const std::string& strip, int slot);     // why a VST3 plug-in is silent; empty = it plays
+  QString missing(const QStringList& inputs);                  // what the live patch needs and this computer does not have
   void loadSettings(); void storeSettings();
   static bool headless();
   struct MidiLine { qint64 ms; MidiIn msg; bool used; };

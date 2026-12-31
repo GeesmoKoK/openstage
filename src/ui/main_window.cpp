@@ -148,7 +148,8 @@ void MainWindow::refreshBar() {
   const bool drops = x && s_.now() - dropoutAt_ < 10000; if (drops) load_->setText(tr("Dropouts: %1").arg(x));
   if (const QString role = drops ? "warn" : "dim"; load_->property("role") != role) { load_->setProperty("role", role); load_->style()->unpolish(load_); load_->style()->polish(load_); load_->setToolTip(x ? tr("The sound broke up %1 times since the audio device was opened. A larger buffer helps.").arg(x) : QString()); }
   if (const auto r = e.lastError(); r != recordError_) { recordError_ = r; if (!r.empty() && !e.recording()) recordErrorAt_ = s_.now(); }
-  const QString why = !s_.audioProblem().isEmpty() ? tr("No sound: %1. OpenStage keeps trying to open the device.").arg(s_.audioProblem()) : s_.now() - recordErrorAt_ < 8000 ? tr("Nothing is being recorded: %1").arg(q(recordError_)) : QString();
+  if (s_.now() >= missingLook_) { missingLook_ = s_.now() + 1000; const QString m = Session::headless() && s_.midiInputs().isEmpty() ? s_.missing({"-"}) : s_.missing(s_.midiInputs()); if (m != missing_) { missing_ = m; missingAt_ = s_.now(); } }   // said once, for a while
+  const QString why = !s_.audioProblem().isEmpty() ? tr("No sound: %1. OpenStage keeps trying to open the device.").arg(s_.audioProblem()) : s_.now() - recordErrorAt_ < 8000 ? tr("Nothing is being recorded: %1").arg(q(recordError_)) : s_.now() - missingAt_ < 15000 ? missing_ : QString();
   if (why != alert_->text()) alert_->setText(why); alert_->setVisible(!why.isEmpty());
   const bool lit = s_.now() - s_.lastMidi < 150; if (lamp_->property("lit").toBool() != lit || !lamp_->property("lit").isValid()) { lamp_->setProperty("lit", lit); lamp_->setStyleSheet("#lamp{background:" + (lit ? on : raised).name() + ";}"); }
   if (!tempo_->hasFocus() && std::abs(tempo_->value() - e.tempo()) > .05) { const QSignalBlocker b(tempo_); tempo_->setValue(e.tempo()); }

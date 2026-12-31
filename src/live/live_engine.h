@@ -40,7 +40,7 @@ class LiveEngine {
   // ---- concert ----
   void setConcert(ConcertDoc*);            // not owned; call changed() after editing it
   void changed();                          // structure or values changed: rebuilds what differs, keeps sounding instances
-  void selectPatch(const std::string& uid);  // honours defer and instant silence
+  void selectPatch(const std::string& uid, bool now = false);  // honours defer (unless now) and instant silence
   std::string currentPatch() const;
   std::string pendingPatch() const;        // deferred
   LiveSettings& settings();

@@ -49,12 +49,12 @@ SlotButton::SlotButton(Session& s, std::string st, int sl, const QString& role, 
   setFocusPolicy(Qt::TabFocus); setAcceptDrops(true); setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed); setFixedHeight(20);
   auto* x = s.slot(strip, slot); const bool empty = !x || (x->id.empty() && x->name.empty());
   setObjectName(QString("slot:%1:%2").arg(q(strip)).arg(slot)); setAccessibleName(empty ? tr("%1: empty").arg(role) : tr("%1: %2").arg(role, q(x->name)));
-  setToolTip(empty ? role : x->id == "foreign" ? tr("%1 cannot run here. Its settings are kept; the menu offers a substitute.").arg(q(x->name)) : role + ": " + q(x->name)); setWhatsThis(tr("Click to open, left tab to bypass, right side for the menu. Drag to move, Ctrl+drag to copy."));
+  const QString bad = s.slotProblem(strip, slot); setToolTip(!bad.isEmpty() ? bad : empty ? role : x->id == "foreign" ? tr("%1 cannot run here. Its settings are kept; the menu offers a substitute.").arg(q(x->name)) : role + ": " + q(x->name)); setWhatsThis(tr("Click to open, left tab to bypass, right side for the menu. Drag to move, Ctrl+drag to copy."));
 }
 void SlotButton::paintEvent(QPaintEvent*) {
   QPainter p(this); const QRect r = rect().adjusted(0, 0, -1, -2); auto* x = s_.slot(strip, slot); const bool empty = !x || (x->id.empty() && x->name.empty());
   if (empty) { p.setPen(QPen(hasFocus() || underMouse() ? accent : QColor(0x3b, 0x4c, 0x47), 1, Qt::DashLine)); p.drawRect(r); p.setPen(dim); p.drawText(r, Qt::AlignCenter, slot == -1 ? tr("Instrument") : slot >= 100 ? tr("MIDI FX") : tr("Effect")); return; }
-  const bool foreign = x->id == "foreign", off = x->bypass; p.fillRect(r, off || foreign ? stage : raised); p.fillRect(QRect(0, 0, 4, r.height() + 1), foreign ? warn : off ? QColor(0x4a, 0x55, 0x50) : on);
+  const bool foreign = x->id == "foreign" || !s_.slotProblem(strip, slot).isEmpty(), off = x->bypass; p.fillRect(r, off || foreign ? stage : raised); p.fillRect(QRect(0, 0, 4, r.height() + 1), foreign ? warn : off ? QColor(0x4a, 0x55, 0x50) : on);
   if (foreign) { p.setPen(QPen(warn, 1, Qt::DashLine)); p.drawRect(r); } else if (hasFocus()) { p.setPen(accent); p.drawRect(r); }
   auto f = font(); f.setPixelSize(11); f.setStrikeOut(off); p.setFont(f); p.setPen(foreign ? warn : off ? dim : theme::text); p.drawText(r.adjusted(8, 0, -12, 0), Qt::AlignVCenter, QFontMetrics(f).elidedText(q(x->name), Qt::ElideRight, r.width() - 20));
   p.setPen(dim); const int m = r.width() - 8, y = r.height() / 2; p.drawLine(m - 3, y - 1, m, y + 2); p.drawLine(m, y + 2, m + 3, y - 1);
