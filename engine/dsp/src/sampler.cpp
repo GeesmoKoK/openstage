@@ -11,6 +11,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <set>
 #include <sstream>
 namespace sonora { namespace dsp {
 namespace {
@@ -19,7 +20,7 @@ struct Zone {
   int sample = -1, lokey = 0, hikey = 127, lovel = 1, hivel = 127, root = 60, loopMode = 0 /*0 none 1 oneshot 2 cont 3 sustain*/, loopS = -1, loopE = -1, offset = 0, end = -1, swLast = -1, seqLen = 1, seqPos = 1, group = 0, offBy = 0, release = 0;
   float tune = 0, vol = 0, pan = 0, att = 0.001f, dec = 0.f, sus = 1.f, rel = 0.02f, keytrack = 100, veltrack = 1.f, cut = 0;
 };
-struct Patch { std::vector<std::unique_ptr<Sample>> smp; std::vector<Zone> zones; int swLo = -1, swHi = -1, swDefault = -1; std::string name; std::vector<std::string>* list = nullptr; /* only names the samples */ };
+struct Patch { std::vector<std::unique_ptr<Sample>> smp; std::vector<Zone> zones; int swLo = -1, swHi = -1, swDefault = -1; std::string name; std::vector<std::string>* list = nullptr; /* only names the samples */ std::map<std::string, std::map<std::string, std::string>> folders; std::set<std::string> lost; };
 int noteNum(const std::string& s) {
   if (s.empty()) return 0; if (std::isdigit((unsigned char)s[0]) || s[0] == '-') return std::atoi(s.c_str());
   static const int base[7] = {9, 11, 0, 2, 4, 5, 7}; int c = std::tolower(s[0]) - 'a'; if (c < 0 || c > 6) return 0; int n = base[c]; size_t i = 1; if (i < s.size() && (s[i] == '#')) { ++n; ++i; } else if (i < s.size() && s[i] == 'b') { --n; ++i; }
@@ -27,9 +28,21 @@ int noteNum(const std::string& s) {
 }
 std::string dirOf(const std::string& p) { size_t k = p.find_last_of("/\\"); return k == std::string::npos ? "" : p.substr(0, k + 1); }
 bool loadSample(const std::string& path, Sample& s) { WavData w; if (!loadWavFile(path, w)) return false; s.ch = std::min(2, w.channels); s.sr = w.sampleRate; s.frames = w.frames; s.d.resize((size_t)w.frames * s.ch); for (int i = 0; i < w.frames; ++i) for (int c = 0; c < s.ch; ++c) s.d[(size_t)i * s.ch + c] = w.data[(size_t)i * w.channels + c]; return true; }
-void applyOp(Zone& z, Patch& pa, const std::string& k, const std::string& v, const std::string& dir, std::map<std::string, int>& cache) {
+std::string lower(std::string s) { for (auto& c : s) c = (char)std::tolower((unsigned char)c); return s; }
+// Libraries made where upper and lower case do not matter: the name as it is on disk, else as written.
+std::string onDisk(const std::string& path, const std::string& dir, Patch& pa) {
+  namespace fs = std::filesystem; std::error_code e; if (dir.empty() || path.rfind(dir, 0) != 0 || fs::exists(path, e)) return path;
+  fs::path at = dir;
+  for (auto& part : fs::path(path.substr(dir.size()))) {
+    if (part == "." || part == ".." || fs::exists(at / part, e)) { at /= part; continue; }
+    auto [f, fresh] = pa.folders.try_emplace(at.string()); if (fresh) for (fs::directory_iterator i(at, e), end; !e && i != end; i.increment(e)) f->second.emplace(lower(i->path().filename().string()), i->path().filename().string());
+    auto n = f->second.find(lower(part.string())); if (n == f->second.end()) return path; at /= n->second;
+  }
+  return at.string();
+}
+void applyOp(Zone& z, Patch& pa, const std::string& k, const std::string& v, const std::string& dir, std::map<std::string, int>& cache, const std::string& home) {
   auto f = [&] { return (float)std::atof(v.c_str()); };
-  if (k == "sample") { std::string path = std::filesystem::path(v).is_absolute() ? v : dir + v; for (auto& c : path) if (c == '\\') c = '/'; if (path.rfind("//", 0) == 0 && dir.rfind("//", 0) != 0 && dir.rfind("\\\\", 0) != 0) { z.sample = -1; return; }  /* no other computer's files */ if (pa.list) { pa.list->push_back(path); return; } auto it = cache.find(path); if (it == cache.end()) { auto s = std::make_unique<Sample>(); if (loadSample(path, *s)) { pa.smp.push_back(std::move(s)); it = cache.emplace(path, (int)pa.smp.size() - 1).first; } else { z.sample = -1; return; } } z.sample = it->second; }
+  if (k == "sample" && !v.empty()) { std::string path = std::filesystem::path(v).is_absolute() ? v : dir + v; for (auto& c : path) if (c == '\\') c = '/'; if (path.rfind("//", 0) == 0 && dir.rfind("//", 0) != 0 && dir.rfind("\\\\", 0) != 0) { z.sample = -1; return; }  /* no other computer's files */ if (v[0] == '*') { z.sample = -1; return; } /* made by the player itself */ path = onDisk(path, home, pa); if (pa.list) { pa.list->push_back(path); return; } auto it = cache.find(path); if (it == cache.end()) { auto s = std::make_unique<Sample>(); if (loadSample(path, *s)) { pa.smp.push_back(std::move(s)); it = cache.emplace(path, (int)pa.smp.size() - 1).first; } else { z.sample = -1; pa.lost.insert(path); return; } } z.sample = it->second; }
   else if (k == "lokey") z.lokey = noteNum(v); else if (k == "hikey") z.hikey = noteNum(v); else if (k == "key") z.lokey = z.hikey = z.root = noteNum(v);
   else if (k == "pitch_keycenter") z.root = noteNum(v); else if (k == "lovel") z.lovel = (int)f(); else if (k == "hivel") z.hivel = (int)f(); else if (k == "tune") z.tune += f(); else if (k == "transpose") z.tune += 100 * f();
   else if (k == "volume") z.vol = f(); else if (k == "pan") z.pan = f() / 100.f; else if (k == "offset") z.offset = (int)f(); else if (k == "end") z.end = (int)f(); else if (k == "loop_start" || k == "loopstart") z.loopS = (int)f(); else if (k == "loop_end" || k == "loopend") z.loopE = (int)f();
@@ -50,7 +63,7 @@ bool parseSfz(const std::string& path, Patch& pa) {
     size_t eq = clean.find('=', i); if (eq == std::string::npos) break; std::string key = clean.substr(i, eq - i); while (!key.empty() && std::isspace((unsigned char)key.back())) key.pop_back(); size_t vs = eq + 1; size_t ve = vs; // value runs to next " token=" or '<'
     while (ve < clean.size()) { if (clean[ve] == '<') break; if (std::isspace((unsigned char)clean[ve])) { size_t j = ve; while (j < clean.size() && std::isspace((unsigned char)clean[j])) ++j; size_t k = j; while (k < clean.size() && !std::isspace((unsigned char)clean[k]) && clean[k] != '=' && clean[k] != '<') ++k; if (k < clean.size() && clean[k] == '=' && k > j) break; if (j < clean.size() && clean[j] == '<') break; ve = k > j ? k : j; if (k == j) break; } else ++ve; }
     std::string val = clean.substr(vs, ve - vs); while (!val.empty() && std::isspace((unsigned char)val.back())) val.pop_back(); i = ve;
-    if (level == 5) { if (key == "default_path") def = val; continue; } Zone& tgt = level == 1 ? global : level == 2 ? master : level == 3 ? group : region; applyOp(tgt, pa, key, val, (!def.empty() && def[0] == '/') ? def : dir + def, cache);
+    if (level == 5) { if (key == "default_path") def = val; continue; } Zone& tgt = level == 1 ? global : level == 2 ? master : level == 3 ? group : region; applyOp(tgt, pa, key, val, (!def.empty() && def[0] == '/') ? def : dir + def, cache, dir);
     if (level == 1) { master = global; group = global; } else if (level == 2) group = master; }
   flush(); for (auto& z : pa.zones) { if (z.sample >= 0 && z.loopE < 0 && (z.loopMode == 2 || z.loopMode == 3)) { z.loopS = 0; z.loopE = pa.smp[z.sample]->frames - 1; } }
   return !pa.zones.empty();
@@ -66,11 +79,12 @@ class Sampler : public InstBase, public SampleLoadable {
   Sampler() { add("Volume", "dB", -48, 12, 0); add("Pan", "", -1, 1, 0); add("Tune", "ct", -1200, 1200, 0); add("Attack Add", "s", 0, 4, 0); add("Release Add", "s", 0, 8, 0); add("Bend Range", "st", 0, 24, 2, true, 25); add("SF2 Preset", "", 0, 255, 0, true, 256); add("Vel Curve", "", 0.5f, 2.5f, 1.f); add("Key Switch", "", -1, 127, -1, true, 129); add("Interpolation", "", 0, 1, 1, true, 2); }
   ~Sampler() override { if (tsf_) tsf_close(tsf_); delete cur_.load(); for (auto* p : retired_) delete p; }
   // ---- loading (non-RT thread) ----
+  int samplesMissing() const override { return lost_; }
   bool loadFile(const std::string& path) override {
-    std::string ext; size_t d = path.find_last_of('.'); if (d != std::string::npos) for (char c : path.substr(d + 1)) ext += (char)std::tolower(c);
+    lost_ = 0; std::string ext; size_t d = path.find_last_of('.'); if (d != std::string::npos) for (char c : path.substr(d + 1)) ext += (char)std::tolower(c);
     if (ext == "sf2") return loadSf2(path);
     auto* pa = new Patch; pa->name = path;
-    if (ext == "sfz") { if (!parseSfz(path, *pa)) { delete pa; return false; } }
+    if (ext == "sfz") { if (!parseSfz(path, *pa)) { delete pa; return false; } lost_ = (int)pa->lost.size(); }
     else { auto s = std::make_unique<Sample>(); if (!loadSample(path, *s)) { delete pa; return false; } Zone z; z.sample = 0; z.root = 60; z.loopMode = 0; pa->smp.push_back(std::move(s)); pa->zones.push_back(z); }
     pa->swDefault = pa->swDefault; { std::lock_guard<std::mutex> g(mu_); path_ = path; } swap(pa); useSf2_ = false; return true;
   }
@@ -132,7 +146,7 @@ class Sampler : public InstBase, public SampleLoadable {
   }
  private:
   std::atomic<Patch*> cur_{nullptr}; std::atomic<bool> changed_{false}, sf2Pending_{false}; std::vector<Patch*> retired_; Patch* used_ = nullptr; std::mutex mu_; std::string path_;
-  Voice voices_[NV]; uint32_t age_ = 0; int curSw_ = -1, seq_ = 0, heldVel_[128] = {}; bool useSf2_ = false, useSfz_ = true; tsf* tsf_ = nullptr; tsf* tsfNew_ = nullptr; std::vector<tsf*> retiredTsf_; int presetApplied_ = -1; std::vector<float> scratch_; double lastSr_ = 0;
+  std::atomic<int> lost_{0}; Voice voices_[NV]; uint32_t age_ = 0; int curSw_ = -1, seq_ = 0, heldVel_[128] = {}; bool useSf2_ = false, useSfz_ = true; tsf* tsf_ = nullptr; tsf* tsfNew_ = nullptr; std::vector<tsf*> retiredTsf_; int presetApplied_ = -1; std::vector<float> scratch_; double lastSr_ = 0;
 };
 SONORA_REGISTER("sonora.sampler", Sampler, "Instrument", "Sampler (WAV/SFZ/SF2)", true);
 

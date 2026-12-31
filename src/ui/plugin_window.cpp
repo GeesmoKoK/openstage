@@ -1,4 +1,6 @@
 #include "plugin_window.h"
+#include <QAction>
+#include <QDoubleSpinBox>
 #include <QGuiApplication>
 #include <QMimeData>
 #include <QAbstractItemView>
@@ -132,8 +134,13 @@ class WaveView : public QWidget {
     static const char* states[] = {QT_TR_NOOP("Empty"), QT_TR_NOOP("Waiting"), QT_TR_NOOP("Recording"), QT_TR_NOOP("Playing"), QT_TR_NOOP("Overdubbing"), QT_TR_NOOP("Stopped")};
     p.setPen(text); p.drawText(QRectF(2, height() - 19, width() - 4, 18), Qt::AlignVCenter | Qt::AlignLeft, (bar > 0 && len > 0 ? tr("Bar %1 of %2").arg(int(at / bar) + 1).arg(int(std::ceil(len / bar - 1e-6))) + "   " : QString()) + tr("%1 of %2").arg(time(at), time(len))); p.setPen(dim); p.drawText(QRectF(2, height() - 19, width() - 4, 18), Qt::AlignVCenter | Qt::AlignRight, (loop_ ? QObject::tr(states[loop_->state()]) + "   " : QString()) + tr("%1 BPM").arg(s_.engine.tempo(), 0, 'f', 1));
   }
-  void mousePressEvent(QMouseEvent* e) override { if (e->button() == Qt::LeftButton) go(e->position().x()); }
-  void mouseMoveEvent(QMouseEvent* e) override { if (e->buttons() & Qt::LeftButton) go(e->position().x()); }
+  void mousePressEvent(QMouseEvent* e) override {
+    if (e->button() != Qt::LeftButton) return;
+    named_ = file_ && e->position().y() >= height() - 38 && e->position().y() < height() - 19;   // the row of names: to the start of that marker
+    if (!named_) return go(e->position().x());
+    const double t = place(e->position().x()); const auto marks = file_->markers(); for (size_t i = marks.size(); i-- > 0;) if (marks[i].second <= t) { file_->locate(marks[i].second); update(); break; }
+  }
+  void mouseMoveEvent(QMouseEvent* e) override { if (!named_ && e->buttons() & Qt::LeftButton) go(e->position().x()); }
   void contextMenuEvent(QContextMenuEvent* e) override {
     if (!file_ || file_->length() <= 0) return;
     double t = place(e->pos().x()); const auto marks = file_->markers(); int near = -1; for (size_t i = 0; i < marks.size(); ++i) if (marks[i].second <= t) near = int(i);   // the closest one to the left
@@ -154,7 +161,7 @@ class WaveView : public QWidget {
     if (auto* y = s_.slot(strip_, slot_)) y->state = state();   // so that undo has something to come back to
     s_.edit(name, [&] { file_->setMarkers(m); if (auto* y = s_.slot(strip_, slot_)) y->state = state(); });
   }
-  Session& s_; const std::string strip_; const int slot_; std::shared_ptr<sonora::Processor> p_; PlaybackApi* file_; LoopbackApi* loop_;
+  bool named_ = false; Session& s_; const std::string strip_; const int slot_; std::shared_ptr<sonora::Processor> p_; PlaybackApi* file_; LoopbackApi* loop_;
 };
 bool pressOnly(const std::string& id, const QString& n) { return id == "osg.playback" ? n == "Next Marker" || n == "Previous Marker" || n == "Return To Start" : (id == "osg.loopback" && n == "Clear") || (id == "osg.arp" && (n == "Clear" || n == "Delete Last")); }
 }  // namespace
@@ -177,7 +184,15 @@ QWidget* PluginWindow::paramWidget(const sonora::ParamInfo& pi, const QString& s
     auto* b = new QPushButton(shown); b->setCheckable(true); b->setAccessibleName(full); b->setObjectName(on); b->setFocusPolicy(Qt::TabFocus); v->addWidget(b); v->addStretch(); connect(b, &QPushButton::clicked, this, [=, this](bool x) { turn(id, x ? pi.max : pi.min); }); live_.push_back([=] { b->setChecked(proc->getParam(id) > pi.min + .5f); });
   } else {
     auto* k = new ValueControl(drawbar ? ValueControl::FaderV : pi.min < 0 && pi.max == -pi.min ? ValueControl::Centre : ValueControl::Knob, full, toNorm(pi, pi.def)); k->setObjectName(on); if (drawbar) k->setFixedHeight(150); else k->setFixedSize(46, 46);
-    auto* t = new QLabel; t->setAlignment(Qt::AlignCenter); auto f = t->font(); f.setPixelSize(11); t->setFont(f); v->addWidget(title()); v->addWidget(k, 0, Qt::AlignHCenter); v->addWidget(t); v->addStretch(); w->setMinimumWidth(drawbar ? 48 : 74);
+    struct Value : QLabel { std::function<void()> type; void mousePressEvent(QMouseEvent*) override { type(); } };
+    auto* t = new Value; t->setObjectName(QString("value:%1").arg(id)); t->setCursor(Qt::IBeamCursor); t->setToolTip(tr("Click to type a value")); t->setAlignment(Qt::AlignCenter);
+    t->type = [=, this] {
+      if (w->findChild<QDoubleSpinBox*>()) return; auto* s = new QDoubleSpinBox(w); s->setObjectName(QString("type:%1").arg(id)); s->setAccessibleName(full); s->setButtonSymbols(QAbstractSpinBox::NoButtons); s->setAlignment(Qt::AlignCenter); s->setDecimals(pi.stepped ? 0 : 2); s->setRange(pi.min, pi.max); const double was = proc->getParam(id); s->setValue(was); const double shown = s->value();
+      s->setGeometry(0, t->y() - 4, w->width(), t->height() + 8); s->show(); s->setFocus(); s->selectAll(); auto over = std::make_shared<bool>(false);
+      auto close = [=, this](bool take) { if (std::exchange(*over, true)) return; if (take && s->value() != shown) turn(id, float(s->value())); s->hide(); s->deleteLater(); k->setFocus(); };
+      connect(s, &QDoubleSpinBox::editingFinished, this, [close] { close(true); }); auto* esc = new QAction(s); esc->setShortcut(Qt::Key_Escape); esc->setShortcutContext(Qt::WidgetWithChildrenShortcut); s->addAction(esc); connect(esc, &QAction::triggered, this, [close] { close(false); });
+    };
+    auto* enter = new QAction(k); enter->setShortcuts({QKeySequence(Qt::Key_Return), QKeySequence(Qt::Key_Enter)}); enter->setShortcutContext(Qt::WidgetShortcut); k->addAction(enter); connect(enter, &QAction::triggered, t, t->type); auto f = t->font(); f.setPixelSize(11); t->setFont(f); v->addWidget(title()); v->addWidget(k, 0, Qt::AlignHCenter); v->addWidget(t); v->addStretch(); w->setMinimumWidth(drawbar ? 48 : 74);
     connect(k, &ValueControl::moved, this, [=, this](float n) { turn(id, fromNorm(pi, n)); t->setText(valueText(id_, pi, fromNorm(pi, n))); }); live_.push_back([=, this] { const float x = proc->getParam(id); k->show01(toNorm(pi, x)); t->setText(valueText(id_, pi, x)); });
   }
   return w;
@@ -206,8 +221,10 @@ void PluginWindow::build() {
   if (id_.rfind("vst3:", 0) == 0) { auto* b = new QPushButton(tr("Open the plug-in's own window")); b->setObjectName("native"); connect(b, &QPushButton::clicked, this, &PluginWindow::nativeEditor); bv->addWidget(b, 0, Qt::AlignLeft); }
   auto* raw = proc_.get();
   if (dynamic_cast<sonora::dsp::SampleLoadable*>(raw) || dynamic_cast<sonora::dsp::IRLoadable*>(raw) || dynamic_cast<PlaybackApi*>(raw)) {
-    auto* row = new QHBoxLayout; auto* b = new QPushButton(tr("Load a file...")); file_ = new QLabel; setAcceptDrops(true); row->addWidget(b); row->addWidget(file_, 1); bv->addLayout(row); const bool sampler = id_ == "sonora.sampler";
+    auto* row = new QHBoxLayout; auto* b = new QPushButton(tr("Load a file...")); file_ = new QLabel; setAcceptDrops(true); auto* none = new QPushButton(tr("Remove file")); none->setObjectName("removeFile"); row->addWidget(b); row->addWidget(none); row->addWidget(file_, 1); bv->addLayout(row); const bool sampler = id_ == "sonora.sampler";
     connect(b, &QPushButton::clicked, this, [this, sampler] { const auto f = QFileDialog::getOpenFileName(this, {}, sampler ? QSettings().value("sampler/dir").toString() : QString(), sampler ? tr("Samples (*.sfz *.sf2 *.wav)") : tr("Audio (*.wav *.aif *.aiff *.flac *.mp3 *.ogg)")); if (!f.isEmpty()) loadFile(f); });
+    connect(none, &QPushButton::clicked, this, [this, st] { s_.edit(tr("Remove file"), [&] { if (auto* y = s_.slot(st, slot_)) y->file.clear(); }); });
+    live_.push_back([this, st, none] { if (auto* y = s_.slot(st, slot_)) none->setEnabled(!y->file.empty()); });
     live_.push_back([this, st] { if (auto* y = s_.slot(st, slot_)) file_->setText(y->file.empty() ? tr("No file") : QFileInfo(q(y->file)).fileName()); });
   }
   if (dynamic_cast<PlaybackApi*>(raw) || dynamic_cast<LoopbackApi*>(raw)) { auto* w = new WaveView(s_, st, slot_, proc_); bv->addWidget(w); live_.push_back([w] { w->update(); }); }

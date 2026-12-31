@@ -263,6 +263,10 @@ void MainWindow::askMidiFiles() {   // the answer holds for exactly the files th
   m->setObjectName("midiFiles"); m->setProperty("keys", keys); m->setTextFormat(Qt::PlainText); m->setAttribute(Qt::WA_DeleteOnClose); if (l.size() > 12) m->setDetailedText(l.join("\n")); auto* yes = m->addButton(tr("Send them"), QMessageBox::AcceptRole); auto* no = m->addButton(tr("Do not send"), QMessageBox::RejectRole); m->setDefaultButton(no); m->setEscapeButton(no);
   connect(m, &QMessageBox::finished, this, [this, m, yes, keys] { s_.answerMidiFiles(keys, m->clickedButton() == yes); }); m->open();
 }
+void MainWindow::openAsked(const QString& p) {
+  if (isMinimized()) setWindowState(windowState() & ~Qt::WindowMinimized); raise(); activateWindow();
+  if (!p.isEmpty() && (s_.path().isEmpty() || QFileInfo(p).canonicalFilePath() != QFileInfo(s_.path()).canonicalFilePath())) guard([this, p] { openConcert(p); });
+}
 bool MainWindow::openConcert(const QString& p) {
   QString e; if (!s_.open(p, &e)) { tell(tr("Open concert"), tr("%1 could not be opened.\n%2").arg(QFileInfo(p).fileName(), e)); return false; }
   askMidiFiles(); if (s_.doc().damaged) tell(tr("Open concert"), tr("A part of this concert is damaged: built-in instruments and effects, their files and some mappings could not be read. Use a backup if you have one. Saving keeps what is left of that part inside the concert."));

@@ -106,7 +106,7 @@ struct Inst {                        // a plug-in; lives as long as its slot, wh
   std::map<int, float> params; Bytes state; std::string file;   // what the concert last asked for
   std::atomic<bool> bypass{false}; int mBypass = -1;
   float wet = 1; bool off = false;   // audio thread
-  LoopbackApi* loop = nullptr; bool noFile = false;
+  LoopbackApi* loop = nullptr; int noFile = 0;
 };
 struct Delay { std::vector<float> b[2]; int at = 0; };
 struct Held { int16_t port; uint8_t ch, note, outSt, out; };
@@ -233,9 +233,9 @@ struct LiveEngine::Impl : AudioCallback {
       i.state = s.state; i.params.clear();
     }
     if (s.file != i.file) {
-      i.noFile = false;
+      i.noFile = 0;
       if (!s.file.empty()) {
-        if (auto* l = dynamic_cast<dsp::SampleLoadable*>(i.p.get())) i.noFile = !l->loadFile(s.file);
+        if (auto* l = dynamic_cast<dsp::SampleLoadable*>(i.p.get())) i.noFile = !l->loadFile(s.file) ? 1 : l->samplesMissing() ? 2 : 0;
         else if (auto* r = dynamic_cast<dsp::IRLoadable*>(i.p.get())) i.noFile = !r->loadIRFile(s.file);
       }
       i.file = s.file;
@@ -265,11 +265,12 @@ struct LiveEngine::Impl : AudioCallback {
     for (size_t i = 0; i < s.audioFx.size(); ++i) want.push_back({(int)i, &s.audioFx[i]});
     for (size_t i = 0; i < s.midiFx.size(); ++i) want.push_back({100 + (int)i, &s.midiFx[i]});
     std::map<int, std::shared_ptr<Inst>> old, now; old.swap(st->inst);
+    auto emptied = [](const Inst& i, const Slot& w) { return w.file.empty() && !i.file.empty(); };   // no plug-in can put a file back: a new one starts without
     auto usable = [](const Slot& w) { return !w.id.empty() && w.id != "foreign"; };
-    for (auto& [k, w] : want) if (auto o = old.find(k); usable(*w) && o != old.end() && o->second->id == w->id) { now[k] = o->second; old.erase(o); }
+    for (auto& [k, w] : want) if (auto o = old.find(k); usable(*w) && o != old.end() && o->second->id == w->id && !emptied(*o->second, *w)) { now[k] = o->second; old.erase(o); }
     for (auto& [k, w] : want) {
       if (now.count(k) || !usable(*w)) continue;
-      for (auto o = old.begin(); o != old.end(); ++o) if (o->second->id == w->id) { now[k] = o->second; old.erase(o); break; }  // the slot moved
+      for (auto o = old.begin(); o != old.end(); ++o) if (o->second->id == w->id && !emptied(*o->second, *w)) { now[k] = o->second; old.erase(o); break; }  // the slot moved
       if (now.count(k)) continue;
       auto p = ProcessorRegistry::create(w->id);
       if (!p) continue;
@@ -1391,7 +1392,7 @@ void LiveEngine::setStripGain(const std::string& u, float g) { if (auto i = d->s
 void LiveEngine::setStripPan(const std::string& u, float p) { if (auto i = d->states.find(u); i != d->states.end()) i->second->pan = std::clamp(p, -1.f, 1.f); }
 float LiveEngine::stripGain(const std::string& u) const { auto i = d->states.find(u); return i == d->states.end() ? 1.f : i->second->gain.load(); }
 float LiveEngine::stripPan(const std::string& u) const { auto i = d->states.find(u); return i == d->states.end() ? 0.f : i->second->pan.load(); }
-bool LiveEngine::fileMissing(const std::string& u, int slot) const { auto i = d->instOf(u, slot); return i && i->noFile; }
+int LiveEngine::fileMissing(const std::string& u, int slot) const { auto i = d->instOf(u, slot); return i ? i->noFile : 0; }
 bool LiveEngine::feedbackMuted(const std::string& u) const { auto i = d->states.find(u); return i != d->states.end() && i->second->feedback; }
 void LiveEngine::stripMeter(const std::string& u, float p[2]) const {
   auto i = d->states.find(u); const bool m = d->graph && i != d->states.end() && d->graph->master == i->second;

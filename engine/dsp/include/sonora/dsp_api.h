@@ -23,6 +23,7 @@ struct IRLoadable {
 std::vector<std::string> sfzSamples(const std::string& path);   // the files an .sfz plays, as it finds them
 struct SampleLoadable {
   virtual ~SampleLoadable() = default;
+  virtual int samplesMissing() const { return 0; }         // of the instrument that was loaded last
   virtual bool loadFile(const std::string& path) = 0;   // sampler: .sfz .sf2 .wav ; drums: .wav (pad index via setPadSample)
 };
 

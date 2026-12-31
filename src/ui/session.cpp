@@ -462,10 +462,10 @@ QString Session::slotProblem(const std::string& strip, int at) {
   auto p = std::dynamic_pointer_cast<tram::Vst3Processor>(engine.processor(strip, at)); return p ? q(p->error()) : QString();
 }
 QString Session::missing(const QStringList& inputs) {
-  const auto path = livePath(); QStringList dead, away, quiet, files; bool keys = false; std::vector<std::string> named;
+  const auto path = livePath(); QStringList dead, away, quiet, files, part; bool keys = false; std::vector<std::string> named;
   for (auto* n : path) for (auto& s : n->strips) {
     keys |= s->type == StripType::Instrument || s->type == StripType::External; named.push_back(s->device);
-    auto look = [&](int i) { if (!slotProblem(s->uid, i).isEmpty()) dead << q(slot(s->uid, i)->name); if (engine.fileMissing(s->uid, i)) if (auto* x = slot(s->uid, i)) files << QFileInfo(q(x->file)).fileName(); }; look(-1);
+    auto look = [&](int i) { if (!slotProblem(s->uid, i).isEmpty()) dead << q(slot(s->uid, i)->name); if (const int no = engine.fileMissing(s->uid, i)) if (auto* x = slot(s->uid, i)) (no == 2 ? part : files) << QFileInfo(q(x->file)).fileName(); }; look(-1);
     for (int i = 0; i < int(s->audioFx.size()); ++i) look(i); for (int i = 0; i < int(s->midiFx.size()); ++i) look(100 + i);
   }
   const auto& screen = effectiveLayout(path).controls; for (auto& c : screen) named.push_back(c.hw.device);
@@ -477,6 +477,7 @@ QString Session::missing(const QStringList& inputs) {
   quiet.removeDuplicates(); dead.removeDuplicates(); away.removeDuplicates(); QStringList out;
   if (!dead.isEmpty()) out << tr("These plug-ins cannot play here: %1.").arg(dead.join(", "));
   files.removeDuplicates(); if (!files.isEmpty()) out << tr("These files are missing or cannot be played: %1.").arg(files.join(", "));
+  part.removeDuplicates(); if (!part.isEmpty()) out << tr("Some samples of these instruments are missing, so some keys are silent: %1.").arg(part.join(", "));
   if (!quiet.isEmpty()) out << tr("The audio device does not have: %1.").arg(quiet.join(", "));
   if (QSettings().value("midi/warn", true).toBool()) { if (inputs.isEmpty() && keys) out << tr("No MIDI device is connected."); else if (!away.isEmpty()) out << tr("Not connected: %1.").arg(away.join(", ")); }
   return out.join(" ");

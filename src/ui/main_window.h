@@ -21,6 +21,7 @@ class MainWindow : public QMainWindow {
   QAction* action(const QString& id) const;
   PluginWindow* openPlugin(const QString& strip, int slot);
   void startUp(int choice);                             // the setting "When the program starts"
+  void openAsked(const QString& path);                   // by a second start of the program; "" = only come to the front
   bool openConcert(const QString& path);                 // tells the user when it fails
   void offerRecovery(); void newDialog(); void showTuner(bool on);
   Workspace* stage; PatchList* patches; StripsView* strips; Inspector* inspector; LayoutInspector* layoutInspector; Palette* palette; Shortcuts* shortcuts;
