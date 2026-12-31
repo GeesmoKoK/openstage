@@ -60,6 +60,7 @@ struct Strip {
   int keyLow = 0, keyHigh = 127, floatLow = 0, floatHigh = 0;
   int velLow = 1, velHigh = 127, velLowOffset = 0, velHighOffset = 0;
   RangeOverride keyOverride = RangeOverride::Off;
+  bool lent = false;                // a bus return of the concert that travels with a patch, see settleReturns
   bool layerBypass = false;         // takes no notes
   bool volumeCc = true, panCc = true, expressionCc = true;
   // external instrument
@@ -184,6 +185,10 @@ void keepShared(Node& root, const std::vector<std::string>& going);
 // A copy that may leave its concert: strips that share an instrument carry it along. Where it arrives they share again, or the first one keeps it.
 void lendInstruments(Node& copy, Node& from);
 void settleShared(Node& copy, Node* into);
+// The same for the bus returns it plays through: `into` is the path to its new parent. Those the path has already are used, others go to its first node.
+void lendReturns(Node& copy, Node& from);
+void settleReturns(Node& copy, const std::vector<Node*>& into);
+std::vector<int> busesOf(const Strip&);
 std::unique_ptr<Node> standalone(const Node&, Node& from);   // a copy that needs nothing of the concert it came from
 // Mappings of a control seen from a patch: the deepest level that has an entry wins. level = where it came from.
 const std::vector<Mapping>* effectiveMappings(const std::vector<Node*>& path, const std::string& control, Node** level = nullptr);

@@ -169,6 +169,25 @@ void settleShared(Node& copy, Node* into) {
     if (first) s->aliasOf.clear(); else { s->aliasOf = h->second; s->instrument = {}; }
   }
 }
-std::unique_ptr<Node> standalone(const Node& n, Node& from) { auto c = cloneNode(n, false); lendInstruments(*c, from); settleShared(*c, nullptr); return c; }
+std::vector<int> busesOf(const Strip& s) { std::vector<int> v; if (s.outputIsBus && s.output > 0) v.push_back(s.output); for (auto& x : s.sends) if (x.bus > 0) v.push_back(x.bus); return v; }
+static Strip* returnOf(const std::vector<Node*>& path, int bus) { for (auto* n : path) for (auto& s : n->strips) if (s->type == StripType::Aux && s->input == bus) return s.get(); return nullptr; }
+void lendReturns(Node& copy, Node& from) {
+  auto path = pathTo(from, copy.uid); if (path.empty()) path = {&from}; else path.pop_back();
+  for (bool more = true; more;) {   // a return may go on to another bus
+    more = false;
+    for (auto* s : stripsOf(copy)) for (const int bus : busesOf(*s)) if (!returnOf({&copy}, bus)) if (auto* r = returnOf(path, bus)) { copy.strips.push_back(cloneStrip(*r, false)); copy.strips.back()->lent = more = true; }
+  }
+}
+void settleReturns(Node& copy, const std::vector<Node*>& into) {
+  if (into.empty()) return;
+  for (size_t i = 0; i < copy.strips.size();) {
+    auto& s = copy.strips[i]; if (!s->lent) { ++i; continue; }
+    if (auto* has = returnOf(into, s->input)) {
+      std::function<void(Node&)> walk = [&](Node& n) { for (auto& [_, v] : n.mappings) for (auto& m : v) if (m.strip == s->uid) { m.strip = has->uid; m.raw.clear(); } for (auto& c : n.children) walk(*c); }; walk(copy);
+    } else { s->lent = false; into[0]->strips.push_back(std::move(s)); }
+    copy.strips.erase(copy.strips.begin() + (long)i);
+  }
+}
+std::unique_ptr<Node> standalone(const Node& n, Node& from) { auto c = cloneNode(n, false); lendReturns(*c, from); lendInstruments(*c, from); settleShared(*c, nullptr); return c; }
 
 }  // namespace osg

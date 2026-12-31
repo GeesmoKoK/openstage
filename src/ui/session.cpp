@@ -277,6 +277,17 @@ void Session::setParam(const std::string& uid, int i, int param, float v) {
   edit(tr("Change %1").arg(q(slot(uid, i)->name)), [&] { slot(uid, i)->params[param] = v; }, QString("param:%1:%2:%3").arg(q(uid)).arg(i).arg(param));
   Mapping m; m.kind = Mapping::Plugin; m.strip = uid; m.slot = i; m.paramId = param; emit touched(m);
 }
+void Session::setGroupParam(const std::string& uid, int at, int param, float v) {
+  const Slot* me = slot(uid, at); auto p = engine.processor(uid, at); if (!me || !p) return; const std::string id = me->id;
+  int group = -1; for (int i = 0; i < p->paramCount(); ++i) if (const auto k = p->paramInfo(i); std::string_view(k.name) == "Group") group = k.id;
+  const float mine = group < 0 ? 0 : p->getParam(group); std::vector<std::pair<std::string, int>> all;
+  std::function<void(Node&)> walk = [&](Node& n) { for (auto& s : n.strips) { auto look = [&](const Slot& k, int i) { if (const auto g = k.params.find(group); k.id == id && g != k.params.end() && g->second == mine) all.push_back({s->uid, i}); }; look(s->instrument, -1); for (int i = 0; i < int(s->audioFx.size()); ++i) look(s->audioFx[i], i); } for (auto& c : n.children) walk(*c); };
+  if (mine > 0 && param != group) walk(root());
+  if (all.size() < 2) return setParam(uid, at, param, v);
+  for (auto& [u, i] : all) if (auto x = engine.processor(u, i)) x->setParam(param, v);
+  edit(tr("Change the group"), [&] { for (auto& [u, i] : all) slot(u, i)->params[param] = v; }, QString("group:%1:%2").arg(q(id)).arg(param));
+  Mapping m; m.kind = Mapping::Plugin; m.strip = uid; m.slot = at; m.paramId = param; emit touched(m);
+}
 void Session::setGain(const std::string& uid, float g) {
   engine.setStripGain(uid, g);
   edit(tr("Change level"), [&] { if (auto* s = findStrip(root(), uid)) s->gain = g; }, "gain:" + q(uid));
@@ -432,10 +443,10 @@ QString Session::slotProblem(const std::string& strip, int at) {
   auto p = std::dynamic_pointer_cast<tram::Vst3Processor>(engine.processor(strip, at)); return p ? q(p->error()) : QString();
 }
 QString Session::missing(const QStringList& inputs) {
-  const auto path = livePath(); QStringList dead, away, quiet; bool keys = false; std::vector<std::string> named;
+  const auto path = livePath(); QStringList dead, away, quiet, files; bool keys = false; std::vector<std::string> named;
   for (auto* n : path) for (auto& s : n->strips) {
     keys |= s->type == StripType::Instrument || s->type == StripType::External; named.push_back(s->device);
-    auto look = [&](int i) { if (!slotProblem(s->uid, i).isEmpty()) dead << q(slot(s->uid, i)->name); }; look(-1);
+    auto look = [&](int i) { if (!slotProblem(s->uid, i).isEmpty()) dead << q(slot(s->uid, i)->name); if (engine.fileMissing(s->uid, i)) if (auto* x = slot(s->uid, i)) files << QFileInfo(q(x->file)).fileName(); }; look(-1);
     for (int i = 0; i < int(s->audioFx.size()); ++i) look(i); for (int i = 0; i < int(s->midiFx.size()); ++i) look(100 + i);
   }
   const auto& screen = effectiveLayout(path).controls; for (auto& c : screen) named.push_back(c.hw.device);
@@ -446,6 +457,7 @@ QString Session::missing(const QStringList& inputs) {
   }
   quiet.removeDuplicates(); dead.removeDuplicates(); away.removeDuplicates(); QStringList out;
   if (!dead.isEmpty()) out << tr("These plug-ins cannot play here: %1.").arg(dead.join(", "));
+  files.removeDuplicates(); if (!files.isEmpty()) out << tr("These files are missing or cannot be played: %1.").arg(files.join(", "));
   if (!quiet.isEmpty()) out << tr("The audio device does not have: %1.").arg(quiet.join(", "));
   if (QSettings().value("midi/warn", true).toBool()) { if (inputs.isEmpty() && keys) out << tr("No MIDI device is connected."); else if (!away.isEmpty()) out << tr("Not connected: %1.").arg(away.join(", ")); }
   return out.join(" ");

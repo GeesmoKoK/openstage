@@ -73,6 +73,7 @@ class Session : public QObject {
   void moveSlot(const std::string& from, int slot, const std::string& to, int at, bool copy);   // mappings follow a move
   void shiftSlots(const std::string& strip, int from, int by, int gone = -1000);                // inside an edit: renumber the mappings
   void setParam(const std::string& strip, int slot, int param, float value);
+  void setGroupParam(const std::string& strip, int slot, int param, float value);   // also in the playbacks or loopbacks of the same group
   void setGain(const std::string& strip, float gain);
   void setPan(const std::string& strip, float pan);
   void setMaster(float gain);

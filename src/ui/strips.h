@@ -39,6 +39,7 @@ std::string substituteFor(const Slot&, bool instrument);
 QString processorName(const std::string& id);
 bool isMidiFx(const std::string& category);
 
+void addReturns(Session&, Node&);   // the same for all strips of a node that has just arrived
 void addReturn(Session&, const std::string& strip, int bus);   // inside an edit: a bus return in the concert, unless the strip already has one within reach
 
 class StripsView : public QWidget {

@@ -1,4 +1,5 @@
 #include "plugin_window.h"
+#include <QGuiApplication>
 #include <QMimeData>
 #include <QAbstractItemView>
 #include <QCheckBox>
@@ -169,15 +170,15 @@ QWidget* PluginWindow::paramWidget(const sonora::ParamInfo& pi, const QString& s
   auto title = [&] { auto* l = new QLabel(shown); l->setAlignment(Qt::AlignCenter); auto f = l->font(); f.setPixelSize(11); l->setFont(f); l->setProperty("role", "dim"); return l; };
   const auto names = pi.stepped ? valueNames(id_, pi.name) : QStringList(); const QString on = QString("param:%1").arg(id);
   if (!names.isEmpty()) {
-    auto* c = new QComboBox; c->addItems(names); c->setAccessibleName(full); c->setObjectName(on); v->addWidget(c); v->addWidget(title()); v->addStretch(); connect(c, &QComboBox::activated, this, [=, this](int i) { s_.setParam(st, slot_, id, pi.min + i); }); live_.push_back([=] { if (!c->view()->isVisible()) c->setCurrentIndex(int(std::lround(proc->getParam(id) - pi.min))); });
+    auto* c = new QComboBox; c->addItems(names); c->setAccessibleName(full); c->setObjectName(on); v->addWidget(c); v->addWidget(title()); v->addStretch(); connect(c, &QComboBox::activated, this, [=, this](int i) { turn(id, pi.min + i); }); live_.push_back([=] { if (!c->view()->isVisible()) c->setCurrentIndex(int(std::lround(proc->getParam(id) - pi.min))); });
   } else if (pressOnly(id_, full)) {   // an action, not a setting: nothing for the document to keep
     auto* b = new QPushButton(shown); b->setAccessibleName(full); b->setObjectName(on); b->setFocusPolicy(Qt::TabFocus); v->addWidget(b); v->addStretch(); connect(b, &QPushButton::clicked, this, [=, this] { proc->setParam(id, pi.max); Mapping m; m.kind = Mapping::Plugin; m.strip = st; m.slot = slot_; m.paramId = id; s_.touch(m); });
   } else if (pi.stepped && pi.max - pi.min == 1) {
-    auto* b = new QPushButton(shown); b->setCheckable(true); b->setAccessibleName(full); b->setObjectName(on); b->setFocusPolicy(Qt::TabFocus); v->addWidget(b); v->addStretch(); connect(b, &QPushButton::clicked, this, [=, this](bool x) { s_.setParam(st, slot_, id, x ? pi.max : pi.min); }); live_.push_back([=] { b->setChecked(proc->getParam(id) > pi.min + .5f); });
+    auto* b = new QPushButton(shown); b->setCheckable(true); b->setAccessibleName(full); b->setObjectName(on); b->setFocusPolicy(Qt::TabFocus); v->addWidget(b); v->addStretch(); connect(b, &QPushButton::clicked, this, [=, this](bool x) { turn(id, x ? pi.max : pi.min); }); live_.push_back([=] { b->setChecked(proc->getParam(id) > pi.min + .5f); });
   } else {
     auto* k = new ValueControl(drawbar ? ValueControl::FaderV : pi.min < 0 && pi.max == -pi.min ? ValueControl::Centre : ValueControl::Knob, full, toNorm(pi, pi.def)); k->setObjectName(on); if (drawbar) k->setFixedHeight(150); else k->setFixedSize(46, 46);
     auto* t = new QLabel; t->setAlignment(Qt::AlignCenter); auto f = t->font(); f.setPixelSize(11); t->setFont(f); v->addWidget(title()); v->addWidget(k, 0, Qt::AlignHCenter); v->addWidget(t); v->addStretch(); w->setMinimumWidth(drawbar ? 48 : 74);
-    connect(k, &ValueControl::moved, this, [=, this](float n) { s_.setParam(st, slot_, id, fromNorm(pi, n)); t->setText(valueText(id_, pi, fromNorm(pi, n))); }); live_.push_back([=, this] { const float x = proc->getParam(id); k->show01(toNorm(pi, x)); t->setText(valueText(id_, pi, x)); });
+    connect(k, &ValueControl::moved, this, [=, this](float n) { turn(id, fromNorm(pi, n)); t->setText(valueText(id_, pi, fromNorm(pi, n))); }); live_.push_back([=, this] { const float x = proc->getParam(id); k->show01(toNorm(pi, x)); t->setText(valueText(id_, pi, x)); });
   }
   return w;
 }
@@ -242,7 +243,7 @@ void PluginWindow::build() {
       say->setText(l.join("   "));
     });
   }
-  auto set = [this, st](int id, float val) { s_.setParam(st, slot_, id, val); };
+  auto set = [this, st](int id, float val) { turn(id, val); };
   if (id_ == "sonora.eq8") { auto* g = new EqGraph(proc_, set); bv->addWidget(g); live_.push_back([g] { g->update(); }); }
   // Parameters that share a first word three times over (or a numbered word twice) make a group.
   std::map<QString, int> count; const int n = proc_->paramCount(); auto word = [](const QString& t) { const int i = t.indexOf(' '); return i > 0 ? t.left(i) : QString(); };
@@ -286,6 +287,7 @@ QJsonObject PluginWindow::settings() {
   QJsonObject o, ps; auto* y = s_.slot(strip_.toStdString(), slot_); if (!y) return o; s_.captureAll(); for (auto& [k, v] : y->params) ps[QString::number(k)] = v;
   o["params"] = ps; o["file"] = q(y->file); o["preset"] = q(y->preset); o["state"] = QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(y->state.data()), qsizetype(y->state.size())).toBase64()); return o;
 }
+void PluginWindow::turn(int id, float v) { const auto st = strip_.toStdString(); if (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) s_.setGroupParam(st, slot_, id, v); else s_.setParam(st, slot_, id, v); }   // Shift: the whole group
 bool PluginWindow::savePreset(const QString& name) {
   QString n = name.trimmed(); n.remove(QRegularExpression("[/\\\\:*?\"<>|]")); auto* y = s_.slot(strip_.toStdString(), slot_); if (n.isEmpty() || n.startsWith('.') || !y) return false;
   auto o = settings(); o.remove("preset");

@@ -1,3 +1,4 @@
+#include "ui/strips.h"
 #include "patch_list.h"
 #include <QFileInfo>
 #include <QDropEvent>
@@ -107,7 +108,7 @@ void PatchList::insert(std::vector<std::unique_ptr<Node>> v, const QString& name
     std::function<void(Node&)> renumber = [&](Node& k) { if (sameProgram(s_.root(), k)) k.hasProgram = false; for (auto& c : k.children) renumber(*c); };   // a copy does not take the number of the original
     for (auto& n : v) { settleShared(*n, &s_.root()); renumber(*n); auto p = pathTo(s_.root(), anchor); Node* at = p.back(); Node* parent = at; size_t pos = at->children.size();
       while (parent->kind == Node::Patch || (n->kind == Node::Set && parent->kind == Node::Set)) { Node* up = p[p.size() - 2]; for (size_t i = 0; i < up->children.size(); ++i) if (up->children[i].get() == parent) pos = i + 1; parent = up; p.pop_back(); }
-      anchor = n->uid; parent->children.insert(parent->children.begin() + pos, std::move(n)); }
+      anchor = n->uid; settleReturns(*n, p); Node& here = *n; parent->children.insert(parent->children.begin() + pos, std::move(n)); addReturns(s_, here); }
   });
   s_.selectNode(anchor);
 }
@@ -154,7 +155,7 @@ bool PatchList::typeNumber(const QString& k) {
   else go(n);
   return true;
 }
-void PatchList::copy() { auto ids = roots(s_, selected()); if (ids.isEmpty()) return; s_.captureAll(); clip.clear(); for (auto& i : ids) { clip.push_back(cloneNode(*pathTo(s_.root(), i.toStdString()).back(), false)); lendInstruments(*clip.back(), s_.root()); } }
+void PatchList::copy() { auto ids = roots(s_, selected()); if (ids.isEmpty()) return; s_.captureAll(); clip.clear(); for (auto& i : ids) { clip.push_back(cloneNode(*pathTo(s_.root(), i.toStdString()).back(), false)); lendReturns(*clip.back(), s_.root()); lendInstruments(*clip.back(), s_.root()); } }
 void PatchList::paste() { std::vector<std::unique_ptr<Node>> v; for (auto& n : clip) v.push_back(cloneNode(*n, true)); insert(std::move(v), tr("Paste")); }
 void PatchList::duplicate() { auto ids = roots(s_, selected()); std::vector<std::unique_ptr<Node>> v; s_.captureAll(); for (auto& i : ids) { v.push_back(cloneNode(*pathTo(s_.root(), i.toStdString()).back(), true)); v.back()->name += tr(" copy").toStdString(); } insert(std::move(v), tr("Duplicate")); }
 void PatchList::remove() {

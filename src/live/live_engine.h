@@ -71,6 +71,7 @@ class LiveEngine {
   std::shared_ptr<sonora::Processor> processor(const std::string& strip, int slot) const;  // slot as in Mapping
   void setStripGain(const std::string&, float gain); void setStripPan(const std::string&, float pan);
   float stripGain(const std::string&) const; float stripPan(const std::string&) const;   // as they are now (CC 7, mappings)
+  bool fileMissing(const std::string& strip, int slot) const;                   // its audio file, instrument or impulse could not be loaded
   bool feedbackMuted(const std::string&) const;                                  // feedback protection has closed this strip
   void stripMeter(const std::string&, float peak[2]) const;
   std::vector<int> heldNotes(const std::string& keyboard) const;                 // "" = any

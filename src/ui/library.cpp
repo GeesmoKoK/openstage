@@ -1,3 +1,4 @@
+#include "ui/strips.h"
 #include "library.h"
 #include <QDir>
 #include <QHBoxLayout>
@@ -205,16 +206,18 @@ bool LibraryView::load(QTreeWidgetItem* i, bool asNew) {
       auto p = s_.nodePath(); Node* parent = p.back(); size_t pos = parent->children.size();
       if (parent->kind == Node::Patch) { Node* me = parent; parent = p[p.size() - 2]; for (size_t k = 0; k < parent->children.size(); ++k) if (parent->children[k].get() == me) pos = k + 1; }
       if (n->kind == Node::Set && parent->kind == Node::Set) { parent = p[0]; pos = parent->children.size(); }
-      parent->children.insert(parent->children.begin() + pos, std::move(n));
+      settleReturns(*n, pathTo(s_.root(), parent->uid)); Node& here = *n; parent->children.insert(parent->children.begin() + pos, std::move(n)); addReturns(s_, here);
     });
     s_.selectNode(added);
   } else {
+    s_.captureAll();
     s_.edit(tr("Load %1").arg(q(n->name)), [&] {
       Node& t = s_.node(); std::vector<std::string> gone; for (auto& st : t.strips) gone.push_back(st->uid);
+      keepShared(s_.root(), gone); auto above = s_.nodePath(); above.pop_back(); settleReturns(*n, above);
       for (auto& [_, v] : t.mappings) std::erase_if(v, [&](auto& m) { return m.kind <= Mapping::Plugin && std::find(gone.begin(), gone.end(), m.strip) != gone.end(); });
       std::erase_if(t.mappings, [](auto& kv) { return kv.second.empty(); });
       t.strips = std::move(n->strips); t.icon = n->icon; for (auto& [k, v] : n->mappings) t.mappings[k] = v;
-      t.name = n->name;
+      t.name = n->name; addReturns(s_, t);
     });
   }
   return true;

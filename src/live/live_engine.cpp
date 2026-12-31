@@ -106,7 +106,7 @@ struct Inst {                        // a plug-in; lives as long as its slot, wh
   std::map<int, float> params; Bytes state; std::string file;   // what the concert last asked for
   std::atomic<bool> bypass{false}; int mBypass = -1;
   float wet = 1; bool off = false;   // audio thread
-  LoopbackApi* loop = nullptr;
+  LoopbackApi* loop = nullptr; bool noFile = false;
 };
 struct Delay { std::vector<float> b[2]; int at = 0; };
 struct Held { int16_t port; uint8_t ch, note, outSt, out; };
@@ -232,9 +232,10 @@ struct LiveEngine::Impl : AudioCallback {
       i.state = s.state; i.params.clear();
     }
     if (s.file != i.file) {
+      i.noFile = false;
       if (!s.file.empty()) {
-        if (auto* l = dynamic_cast<dsp::SampleLoadable*>(i.p.get())) l->loadFile(s.file);
-        else if (auto* r = dynamic_cast<dsp::IRLoadable*>(i.p.get())) r->loadIRFile(s.file);
+        if (auto* l = dynamic_cast<dsp::SampleLoadable*>(i.p.get())) i.noFile = !l->loadFile(s.file);
+        else if (auto* r = dynamic_cast<dsp::IRLoadable*>(i.p.get())) i.noFile = !r->loadIRFile(s.file);
       }
       i.file = s.file;
     }
@@ -1387,6 +1388,7 @@ void LiveEngine::setStripGain(const std::string& u, float g) { if (auto i = d->s
 void LiveEngine::setStripPan(const std::string& u, float p) { if (auto i = d->states.find(u); i != d->states.end()) i->second->pan = std::clamp(p, -1.f, 1.f); }
 float LiveEngine::stripGain(const std::string& u) const { auto i = d->states.find(u); return i == d->states.end() ? 1.f : i->second->gain.load(); }
 float LiveEngine::stripPan(const std::string& u) const { auto i = d->states.find(u); return i == d->states.end() ? 0.f : i->second->pan.load(); }
+bool LiveEngine::fileMissing(const std::string& u, int slot) const { auto i = d->instOf(u, slot); return i && i->noFile; }
 bool LiveEngine::feedbackMuted(const std::string& u) const { auto i = d->states.find(u); return i != d->states.end() && i->second->feedback; }
 void LiveEngine::stripMeter(const std::string& u, float p[2]) const {
   auto i = d->states.find(u); const bool m = d->graph && i != d->states.end() && d->graph->master == i->second;

@@ -205,6 +205,7 @@ void addReturn(Session& s, const std::string& strip, int bus) {
   auto a = std::make_unique<Strip>(); a->uid = newUid(); a->type = StripType::Aux; a->input = bus; a->name = QObject::tr("Bus %1").arg(bus).toStdString(); a->icon = "wave"; a->color = 1 + bus % (kSwatches - 1);
   s.root().strips.push_back(std::move(a));
 }
+void addReturns(Session& s, Node& n) { for (size_t i = 0; i < n.strips.size(); ++i) for (const int b : busesOf(*n.strips[i])) addReturn(s, std::string(n.strips[i]->uid), b); for (auto& c : n.children) addReturns(s, *c); }
 static QString inputText(const Strip& s) {
   switch (s.type) {
     case StripType::Audio: return s.inputStereo ? QObject::tr("In %1-%2").arg(s.input + 1).arg(s.input + 2) : QObject::tr("In %1").arg(s.input + 1);
@@ -355,7 +356,7 @@ void StripsView::paste(bool alias) {
   if (!stripClip) return;
   std::string id; const std::string owner = stripClip->aliasOf.empty() ? stripClip->uid : stripClip->aliasOf;
   alias = alias && stripClip->type == StripType::Instrument && findStrip(s_.root(), owner);   // the original may be gone: then a copy
-  s_.edit(alias ? tr("Paste as alias") : tr("Paste strip"), [&] { auto c = cloneStrip(*stripClip, true); id = c->uid; if (alias) c->aliasOf = owner; else if (!c->aliasOf.empty() && !findStrip(s_.root(), c->aliasOf)) c->aliasOf.clear(); if (!c->aliasOf.empty()) c->instrument = {}; Node& n = s_.node(); size_t at = n.strips.size(); for (size_t i = 0; i < n.strips.size(); ++i) if (n.strips[i].get() == s_.strip()) at = i + 1; n.strips.insert(n.strips.begin() + at, std::move(c)); });
+  s_.edit(alias ? tr("Paste as alias") : tr("Paste strip"), [&] { auto c = cloneStrip(*stripClip, true); id = c->uid; if (alias) c->aliasOf = owner; else if (!c->aliasOf.empty() && !findStrip(s_.root(), c->aliasOf)) c->aliasOf.clear(); if (!c->aliasOf.empty()) c->instrument = {}; Node& n = s_.node(); size_t at = n.strips.size(); for (size_t i = 0; i < n.strips.size(); ++i) if (n.strips[i].get() == s_.strip()) at = i + 1; n.strips.insert(n.strips.begin() + at, std::move(c)); for (const int b : busesOf(*findStrip(s_.root(), id))) addReturn(s_, id, b); });
   s_.selectStrip(id);
 }
 void StripsView::duplicateSelected() { if (!s_.strip()) return; auto keep = std::move(stripClip); copySelected(); paste(); stripClip = std::move(keep); }
