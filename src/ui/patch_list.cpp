@@ -103,12 +103,12 @@ static QStringList roots(Session& s, const QStringList& ids) { QStringList out; 
 
 void PatchList::insert(std::vector<std::unique_ptr<Node>> v, const QString& name) {
   if (v.empty()) return;
-  std::string anchor = s_.node().uid;     // each one goes after the one before
+  std::string anchor = s_.node().uid, made;     // each one goes after the one before
   s_.edit(name, [&] {
     std::function<void(Node&)> renumber = [&](Node& k) { if (sameProgram(s_.root(), k)) k.hasProgram = false; for (auto& c : k.children) renumber(*c); };   // a copy does not take the number of the original
     for (auto& n : v) { settleShared(*n, &s_.root()); renumber(*n); auto p = pathTo(s_.root(), anchor); Node* at = p.back(); Node* parent = at; size_t pos = at->children.size();
-      while (parent->kind == Node::Patch || (n->kind == Node::Set && parent->kind == Node::Set)) { Node* up = p[p.size() - 2]; for (size_t i = 0; i < up->children.size(); ++i) if (up->children[i].get() == parent) pos = i + 1; parent = up; p.pop_back(); }
-      anchor = n->uid; settleReturns(*n, p); Node& here = *n; parent->children.insert(parent->children.begin() + pos, std::move(n)); addReturns(s_, here); }
+      while (parent->kind == Node::Patch || (parent->kind == Node::Set && (n->kind == Node::Set || parent->uid == made))) { Node* up = p[p.size() - 2]; for (size_t i = 0; i < up->children.size(); ++i) if (up->children[i].get() == parent) pos = i + 1; parent = up; p.pop_back(); }
+      anchor = made = n->uid; settleReturns(*n, p); Node& here = *n; parent->children.insert(parent->children.begin() + pos, std::move(n)); addReturns(s_, here); }
   });
   s_.selectNode(anchor);
 }
@@ -126,9 +126,9 @@ void PatchList::setFromSelection() {
 void PatchList::combine() {
   std::vector<Node*> from; for (auto& i : roots(s_, selected())) if (auto* n = pathTo(s_.root(), i.toStdString()).back(); n->kind == Node::Patch) from.push_back(n);
   if (from.size() < 2) return;
-  s_.captureAll(); auto made = cloneNode(*from[0], true); QStringList names{q(from[0]->name)}; made->hasProgram = false;
+  s_.captureAll(); auto whole = [&](Node& n) { auto c = cloneNode(n, false); lendReturns(*c, s_.root()); return cloneNode(*c, true); }; auto made = whole(*from[0]); QStringList names{q(from[0]->name)}; made->hasProgram = false;
   for (size_t i = 1; i < from.size(); ++i) {
-    auto c = cloneNode(*from[i], true); names << q(from[i]->name);
+    auto c = whole(*from[i]); names << q(from[i]->name);
     for (auto& s : c->strips) made->strips.push_back(std::move(s));
     for (auto& [id, m] : c->mappings) { auto& to = made->mappings[id]; to.insert(to.end(), m.begin(), m.end()); }
   }
@@ -195,14 +195,15 @@ void PatchList::stepSet(int by) {
   for (auto& c : s_.root().children) { const auto ps = patches(*c); if (ps.empty()) continue; if (live.size() > 1 && live[1] == c.get()) at = int(firsts.size()); if (c->kind == Node::Set || c.get() == (live.size() > 1 ? live[1] : nullptr)) firsts.push_back(ps[0]); }
   if (!firsts.empty()) walkTo(std::string(firsts[std::clamp(at + by, 0, int(firsts.size()) - 1)]->uid));
 }
-bool PatchList::importFile(const QString& path, QString* error) { std::string err; auto n = readPatch(path.toStdString(), &err); if (!n) { if (error) *error = err.empty() ? tr("The patch could not be read.") : q(err); return false; } std::vector<std::unique_ptr<Node>> v; v.push_back(cloneNode(*n, true)); insert(std::move(v), tr("Import %1").arg(q(n->name))); return true; }
+bool PatchList::importFile(const QString& path, QString* error) { std::string err; auto n = readPatch(path.toStdString(), &err); if (!n) { if (error) *error = err.empty() ? tr("The patch could not be read.") : q(err); return false; } std::vector<std::unique_ptr<Node>> v; v.push_back(cloneNode(*n, true)); if (auto& c = v[0]->children; std::any_of(c.begin(), c.end(), [](auto& k) { return k->kind == Node::Set; })) { auto all = std::move(c); v = std::move(all); } insert(std::move(v), tr("Import %1").arg(q(n->name))); return true; }
 bool PatchList::exportFile(const QString& path, QString* error) {
   s_.captureAll(); std::string err; const auto ids = roots(s_, selected()); std::unique_ptr<Node> many;
-  if (ids.size() > 1) {   // several: together in a set, those of a selected set one after another
+  if (ids.size() > 1) {   // several: together in a set, each with the returns it plays through; taken apart again when a set is among them
     many = fresh(Node::Set, QFileInfo(path).completeBaseName());
-    for (auto& i : ids) { Node& n = *pathTo(s_.root(), i.toStdString()).back(); if (n.kind == Node::Patch) many->children.push_back(cloneNode(n, false)); else for (auto* p : patches(n, true)) many->children.push_back(cloneNode(*p, false)); }
+    for (auto& i : ids) { Node& n = *pathTo(s_.root(), i.toStdString()).back(); many->children.push_back(cloneNode(n, false)); lendReturns(*many->children.back(), s_.root()); }
+    lendInstruments(*many, s_.root()); settleShared(*many, nullptr);
   }
-  const bool ok = writePatch(s_.node().kind == Node::Concert && !many ? s_.node() : *standalone(many ? *many : s_.node(), s_.root()), path.toStdString(), &err); if (!ok && error) *error = err.empty() ? tr("The patch could not be written.") : q(err); return ok;
+  const bool ok = writePatch(many ? *many : s_.node().kind == Node::Concert ? s_.node() : *standalone(s_.node(), s_.root()), path.toStdString(), &err); if (!ok && error) *error = err.empty() ? tr("The patch could not be written.") : q(err); return ok;
 }
 void PatchList::fillMenu(QMenu& m) {
   auto act = [&](const QString& t, auto fn) { return m.addAction(t, this, fn); };

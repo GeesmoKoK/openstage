@@ -226,6 +226,7 @@ void Workspace::mousePressEvent(QMouseEvent* e) {
   if (mode_ == LayoutMode) {
     handle_ = handleAt(start_); ++serial_;
     late_ = handle_ < 0 && add && s_.controls().contains(hit) ? hit : QString();   // taken out of the selection only if it is not dragged
+    alone_ = {}; if (auto* c = s_.control(hit); c && handle_ < 0 && e->modifiers() == Qt::ControlModifier && !c->group.empty()) alone_ = hit;   // dragged with Ctrl: this one without its group
     if (handle_ < 0 && late_.isEmpty() && (hit.isEmpty() || add || !s_.controls().contains(hit))) select(hit, add);
     if (handle_ < 0 && hit.isEmpty()) { drag_ = Band; return; }
     if (handle_ < 0 && (e->modifiers() & Qt::AltModifier)) layout::duplicate(s_, 0);
@@ -251,6 +252,7 @@ void Workspace::mouseMoveEvent(QMouseEvent* e) {
   if (drag_ == Band) { band_ = p; update(); return; }
   QPointF d = p - start_; guides_.clear();
   if ((d * scale()).manhattanLength() < 3 && !s_.undoName().startsWith(tr("Move"))) return;
+  if (!alone_.isEmpty()) { s_.selectControls({alone_}); alone_.clear(); startRect_ = selectionRect(); startRects_.clear(); for (auto& id : s_.controls()) if (auto* c = s_.control(id)) startRects_[c->uid] = {c->x, c->y, c->w, c->h}; }
   const auto& l = s_.layout(); QRectF to = startRect_;
   late_.clear();
   const bool line = drag_ == Move && (e->modifiers() & Qt::ShiftModifier), flat = std::fabs(d.x()) >= std::fabs(d.y()); if (line) (flat ? d.ry() : d.rx()) = 0;   // along one axis

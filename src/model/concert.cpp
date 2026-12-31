@@ -60,7 +60,7 @@ std::unique_ptr<ConcertDoc> cloneDoc(const ConcertDoc& d) {
   auto c = std::make_unique<ConcertDoc>();
   c->path = d.path; c->programChannel = d.programChannel; c->programDevice = d.programDevice; c->panLaw = d.panLaw;
   c->passUnmapped = d.passUnmapped; c->sendUnusedPrograms = d.sendUnusedPrograms; c->masterTuning = d.masterTuning;
-  c->metronome = d.metronome; c->warnings = d.warnings; c->rawPlist = d.rawPlist;
+  c->metronome = d.metronome; c->warnings = d.warnings; c->damaged = d.damaged; c->rawPlist = d.rawPlist;
   c->root = cloneNode(*d.root, false);
   return c;
 }
@@ -170,23 +170,24 @@ void settleShared(Node& copy, Node* into) {
   }
 }
 std::vector<int> busesOf(const Strip& s) { std::vector<int> v; if (s.outputIsBus && s.output > 0) v.push_back(s.output); for (auto& x : s.sends) if (x.bus > 0) v.push_back(x.bus); return v; }
+static void remap(Node& n, const std::string& from, const std::string& to) { for (auto& [_, v] : n.mappings) for (auto& m : v) if (m.strip == from) { m.strip = to; m.raw.clear(); } for (auto& c : n.children) remap(*c, from, to); }
 static Strip* returnOf(const std::vector<Node*>& path, int bus) { for (auto* n : path) for (auto& s : n->strips) if (s->type == StripType::Aux && s->input == bus) return s.get(); return nullptr; }
 void lendReturns(Node& copy, Node& from) {
   auto path = pathTo(from, copy.uid); if (path.empty()) path = {&from}; else path.pop_back();
   for (bool more = true; more;) {   // a return may go on to another bus
     more = false;
-    for (auto* s : stripsOf(copy)) for (const int bus : busesOf(*s)) if (!returnOf({&copy}, bus)) if (auto* r = returnOf(path, bus)) { copy.strips.push_back(cloneStrip(*r, false)); copy.strips.back()->lent = more = true; }
+    for (auto* s : stripsOf(copy)) for (const int bus : busesOf(*s)) if (!returnOf({&copy}, bus)) if (auto* r = returnOf(path, bus)) { copy.strips.push_back(cloneStrip(*r, true)); copy.strips.back()->lent = more = true; remap(copy, r->uid, copy.strips.back()->uid); }   // its own identity: several copies may share a file
   }
 }
 void settleReturns(Node& copy, const std::vector<Node*>& into) {
   if (into.empty()) return;
   for (size_t i = 0; i < copy.strips.size();) {
     auto& s = copy.strips[i]; if (!s->lent) { ++i; continue; }
-    if (auto* has = returnOf(into, s->input)) {
-      std::function<void(Node&)> walk = [&](Node& n) { for (auto& [_, v] : n.mappings) for (auto& m : v) if (m.strip == s->uid) { m.strip = has->uid; m.raw.clear(); } for (auto& c : n.children) walk(*c); }; walk(copy);
-    } else { s->lent = false; into[0]->strips.push_back(std::move(s)); }
+    if (auto* has = returnOf(into, s->input)) remap(copy, s->uid, has->uid);
+    else { s->lent = false; into[0]->strips.push_back(std::move(s)); }
     copy.strips.erase(copy.strips.begin() + (long)i);
   }
+  for (auto& c : copy.children) settleReturns(*c, into);
 }
 std::unique_ptr<Node> standalone(const Node& n, Node& from) { auto c = cloneNode(n, false); lendReturns(*c, from); lendInstruments(*c, from); settleShared(*c, nullptr); return c; }
 

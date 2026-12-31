@@ -418,6 +418,9 @@ static json readExtra(const fs::path& bundle) {
   json j = json::parse(b.begin(), b.end(), [](int depth, json::parse_event_t, json&) { return depth <= 32; }, false);   // merging recurses
   return j.is_object() ? j : json();
 }
+static bool lostExtra(const fs::path& bundle) {   // there, or its files are, but it cannot be read
+  std::error_code e; return readExtra(bundle).is_null() && (fs::exists(fs::symlink_status(bundle / kExtra, e)) || (plain(bundle / kMedia, fs::file_type::directory) && !fs::is_empty(bundle / kMedia, e)));
+}
 static void merge(json base, const json& patch, auto&& apply) { if (patch.is_object()) { base.merge_patch(patch); apply(base); } }
 
 static void applyExtra(const fs::path& bundle, Reader& r, ConcertDoc* doc, Node& root) {
@@ -578,6 +581,7 @@ std::unique_ptr<ConcertDoc> readConcert(const std::string& path, std::string* er
     const fs::path bundle = existing(path); if (bundle.empty() || !fs::is_directory(bundle)) { fail(error, "there is no concert at " + path); return nullptr; }
     Reader r; r.error = error; r.own = own; auto d = load(bundle, r, bundle.filename().string()); if (!d) return nullptr;
     applyExtra(bundle, r, d.get(), *d->root); d->path = path;
+    if ((d->damaged = lostExtra(bundle))) r.cx.warn("openstage.json is damaged or missing: built-in processors, their files and some mappings are not there. Saving keeps the remains in the concert as openstage-damaged.json and Media-damaged");
     d->warnings = r.warnings(); return d;
   } catch (const std::exception& e) { fail(error, e.what()); return nullptr; }
 }
@@ -599,6 +603,10 @@ bool writeConcert(const ConcertDoc& doc, const std::string& path, std::string* e
     fs::create_directory(tmp / kLayoutDir);
     if (!spill(tmp / kData, !doc.rawPlist.empty() && top == before ? doc.rawPlist : plist::write(top), error) || !spill(tmp / kLayoutDir / kLayoutFile, encodeLayout(doc.root->layout), error)) return false;
     if (!source.empty() && fs::is_directory(source)) { carry(source, tmp, {kData, kRoot, kExtra, kMedia}, link); if (plain(source / kRoot, fs::file_type::directory)) carryPatches(source / kRoot, tmp / kRoot, w, link); }
+    if (!source.empty() && !keepPaths && lostExtra(source)) {   // it may be possible to repair them by hand
+      if (plain(source / kExtra, fs::file_type::regular)) fs::copy_file(source / kExtra, tmp / "openstage-damaged.json", fs::copy_options::overwrite_existing);
+      if (plain(source / kMedia, fs::file_type::directory)) { fs::create_directories(tmp / "Media-damaged"); carry(source / kMedia, tmp / "Media-damaged", {}, link); }
+    }
     if (std::error_code e; !fs::exists(tmp / "base.plistZ", e) && !spill(tmp / "base.plistZ", plist::deflate(plist::write(base())), error)) return false;
     Reader r; r.error = error; auto back = load(tmp, r, w.title); if (!back) return false;   // also proves that the new files can be read
     return writeExtra(tmp, source, *back->root, r.byPath, link, back.get(), model.get(), *model->root, error, &files, keepPaths);

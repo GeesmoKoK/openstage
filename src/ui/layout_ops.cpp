@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <functional>
+#include <set>
 #include "format/concert_file.h"
 #include "workspace.h"
 
@@ -62,12 +64,24 @@ void stamp(Session& s) {
 void aspect(Session& s, float w, float h) {
   s.edit(QObject::tr("Change stage proportions"), [&] { auto& l = s.layout(); const float kx = w / l.width, ky = h / l.height; for (auto& c : l.controls) { c.x *= kx; c.w *= kx; c.y *= ky; c.h *= ky; } l.width = w; l.height = h; });
 }
-bool importFile(Session& s, const QString& path, QString* error) {
+static std::vector<ScreenControl> clip;
+void copy(Session& s) { if (auto v = picked(s); !v.empty()) { clip.clear(); for (auto* c : v) clip.push_back(*c); } }
+void paste(Session& s) {
+  auto v = clip; QRectF r; for (auto& c : v) r |= QRectF(c.x, c.y, c.w, c.h);
+  for (auto& c : v) if (c.type != ControlType::Keyboard) for (auto& o : s.layout().controls) if (o.hw.type == c.hw.type && o.hw.number == c.hw.number && o.hw.channel == c.hw.channel && o.hw.device == c.hw.device) { c.hw.type = Assignment::None; break; }   // two controls on one knob is never wanted
+  add(s, v, r.center() + QPointF(30, 30));
+}
+bool importFile(Session& s, const QString& path, QString* error, int* lost) {
   Layout in; std::string err;
   if (!readLayout(path.toStdString(), in, &err)) { if (error) *error = q(err); return false; }
   s.edit(QObject::tr("Import layout"), [&] {
     auto& l = s.layout();
-    for (auto& c : in.controls) for (auto& o : l.controls) if (o.name == c.name && o.type == c.type) { c.uid = o.uid; break; }   // mappings stay with controls of the same name
+    std::set<std::string> used; std::set<size_t> met;   // mappings stay with controls of the same name, then with the next one of the same type
+    for (const bool named : {true, false}) for (size_t i = 0; i < in.controls.size(); ++i) for (auto& o : l.controls) {
+      auto& c = in.controls[i]; if (used.count(o.uid) || met.count(i) || o.type != c.type || (named && o.name != c.name)) continue;
+      c.uid = o.uid; used.insert(o.uid); met.insert(i); break;
+    }
+    if (lost) { std::set<std::string> gone; std::function<void(Node&)> walk = [&](Node& n) { for (auto& o : l.controls) if (auto m = n.mappings.find(o.uid); !used.count(o.uid) && m != n.mappings.end() && !m->second.empty()) gone.insert(o.uid); for (auto& k : n.children) walk(*k); }; walk(s.root()); *lost = int(gone.size()); }
     l = in;
   });
   return true;

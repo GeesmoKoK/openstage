@@ -80,7 +80,7 @@ MappingPanel::MappingPanel(Session& s, QWidget* parent) : QWidget(parent), s_(s)
       if (!on) n.mappings.erase(id); else { const auto* e = effectiveMappings(s_.nodePath(), id); n.mappings[id] = e ? *e : std::vector<Mapping>(); } });
   });
   connect(add, &QToolButton::clicked, this, [this] { s_.edit(tr("Add a mapping"), [&] { auto& v = s_.node().mappings[control_.toStdString()]; if (auto* e = effectiveMappings(s_.nodePath(), control_.toStdString()); v.empty() && e) v = *e; Mapping m; m.kind = Mapping::DoAction; v.push_back(m); }); fillList(); list->setCurrentRow(list->count() - 1); });
-  connect(del, &QToolButton::clicked, this, [this] { const int r = list->currentRow(); if (auto* v = edited(); v && r >= 0 && r < int(v->size())) s_.edit(tr("Remove a mapping"), [&] { edited()->erase(edited()->begin() + r); }); fillList(); });
+  connect(del, &QToolButton::clicked, this, [this] { const int r = list->currentRow(); const auto id = control_.toStdString(); if (const auto* e = effectiveMappings(s_.nodePath(), id); e && r >= 0 && r < int(e->size())) s_.edit(tr("Remove a mapping"), [&] { auto v = *e; v.erase(v.begin() + r); s_.node().mappings[id] = v; }); fillList(); });
   connect(&s, &Session::touched, this, [this](const Mapping& m) { if (learn->isChecked() && isVisible()) { learn->setChecked(false); assign(m); } });
 }
 void MappingPanel::setLearning(bool on) { learn->setChecked(on); }

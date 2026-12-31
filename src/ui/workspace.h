@@ -49,7 +49,7 @@ class Workspace : public QWidget {
   Mode mode_ = EditMode;
   Drag drag_ = None;
   bool learning_ = false;
-  QString active_, late_; int handle_ = -1, note_ = -1, serial_ = 0; float startValue_ = 0;
+  QString active_, late_, alone_; int handle_ = -1, note_ = -1, serial_ = 0; float startValue_ = 0;
   QPointF start_, band_; QRectF startRect_; std::map<std::string, QRectF> startRects_;
   std::vector<QLineF> guides_;
   struct Seen { float value = -1; QString text; std::vector<int> held; float peak[2] = {}, hold[2] = {}; double pos = -1; };
@@ -65,7 +65,8 @@ void group(Session&); void ungroup(Session&);
 void duplicate(Session& s, float shift = 30); void remove(Session&);
 void lift(Session&); void stamp(Session&); bool canStamp();   // settings without place and name
 void aspect(Session&, float width, float height);
-bool importFile(Session&, const QString& path, QString* error);
+bool importFile(Session&, const QString& path, QString* error, int* lost = nullptr);   // lost: mapped controls that have no place in it
+void copy(Session&); void paste(Session&);
 std::vector<std::vector<ScreenControl>> readyGroups(QStringList* names);
 }  // namespace layout
 

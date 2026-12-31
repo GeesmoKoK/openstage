@@ -168,6 +168,7 @@ struct ConcertDoc {
   double masterTuning = 0;          // cents
   struct { bool bar = true, group = false, beat = true, division = false; int barNote = 91, groupNote = 63, beatNote = 84, divNote = 46;
            int barVel = 127, groupVel = 119, beatVel = 112, divVel = 60, divisionValue = 4; bool poly = false; float gain = 0.5f; int output = 0; } metronome;
+  bool damaged = false;               // openstage.json was there but could not be read; saving keeps the remains
   std::vector<std::string> warnings;  // what could not be brought over, for the user
   Bytes rawPlist;
 };
