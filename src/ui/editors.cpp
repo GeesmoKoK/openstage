@@ -3,6 +3,8 @@
 #include <QHBoxLayout>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QLabel>
+#include <QSpinBox>
 #include <QToolTip>
 #include <cmath>
 
@@ -19,43 +21,54 @@ void CurveEdit::paintEvent(QPaintEvent*) {
   QPolygonF l; for (int i = 0; i <= 200; ++i) l << pointAt(i / 200.f, evalCurve(c_, i / 200.f));
   p.setPen(QPen(accent, 2)); p.drawPolyline(l);
   for (size_t i = 0; i < c_.size(); ++i) { p.setPen(QPen(text, 1.5)); p.setBrush(int(i) == at_ ? accent : raised); p.drawRect(QRectF(pointAt(c_[i].first, c_[i].second) - QPointF(4, 4), QSizeF(8, 8))); }
+  if (at_ >= 0 && at_ < int(c_.size())) {   // what the point turns into what
+    const auto n = [this](float v) { return QString::number(std::lround(v * unit)); }; const QString t = n(c_[at_].first) + QString::fromUtf8(" \u2192 ") + n(c_[at_].second) + (unit == 100 ? " %" : ""); const QPointF a = pointAt(c_[at_].first, c_[at_].second); const double w = fontMetrics().horizontalAdvance(t) + 8, hh = fontMetrics().height() + 2;
+    const QRectF r(std::clamp(a.x() + 8, b.left(), b.right() - w), std::clamp(a.y() - hh - 6, b.top(), b.bottom() - hh), w, hh); p.fillRect(r, raised); p.setPen(text); p.drawText(r, Qt::AlignCenter, t);
+  }
   if (hasFocus()) { p.setBrush(Qt::NoBrush); p.setPen(QPen(accent, 1)); p.drawRect(b.adjusted(-3, -3, 3, 3)); }
 }
-void CurveEdit::mousePressEvent(QMouseEvent* e) { full(); at_ = hit(e->position()); update(); }
+void CurveEdit::mousePressEvent(QMouseEvent* e) { full(); at_ = hit(e->position()); update(); emit picked(); }
+void CurveEdit::put(int i, float x, float y) {
+  full(); if (i < 0 || i >= int(c_.size())) return;
+  if (i == 0) x = 0; else if (i == int(c_.size()) - 1) x = 1; else x = std::clamp(x, c_[i - 1].first, c_[i + 1].first);
+  c_[i] = {x, std::clamp(y, 0.f, 1.f)}; update(); emit edited(c_); emit picked();
+}
 void CurveEdit::mouseMoveEvent(QMouseEvent* e) {
   if (at_ < 0 || !(e->buttons() & Qt::LeftButton)) return;
-  const auto b = box(); float x = std::clamp(float((e->position().x() - b.left()) / b.width()), 0.f, 1.f); const float y = std::clamp(float((b.bottom() - e->position().y()) / b.height()), 0.f, 1.f);
-  if (at_ == 0) x = 0; else if (at_ == int(c_.size()) - 1) x = 1; else x = std::clamp(x, c_[at_ - 1].first, c_[at_ + 1].first);
-  c_[at_] = {x, y}; update(); emit edited(c_);
+  const auto b = box(); const float x = std::clamp(float((e->position().x() - b.left()) / b.width()), 0.f, 1.f), y = std::clamp(float((b.bottom() - e->position().y()) / b.height()), 0.f, 1.f);
+  put(at_, x, y);
 }
 void CurveEdit::mouseDoubleClickEvent(QMouseEvent* e) {
   full(); const int i = hit(e->position()); const auto b = box();
   if (i > 0 && i < int(c_.size()) - 1) c_.erase(c_.begin() + i);
   else if (i < 0) { c_.push_back({std::clamp(float((e->position().x() - b.left()) / b.width()), 0.f, 1.f), std::clamp(float((b.bottom() - e->position().y()) / b.height()), 0.f, 1.f)}); std::sort(c_.begin(), c_.end()); }
-  at_ = -1; update(); emit edited(c_);
+  at_ = -1; update(); emit edited(c_); emit picked();
 }
 void CurveEdit::keyPressEvent(QKeyEvent* e) {
   full(); const int n = int(c_.size());
   if (e->key() == Qt::Key_Left || e->key() == Qt::Key_Right) at_ = (at_ + (e->key() == Qt::Key_Right ? 1 : n - 1) + (at_ < 0)) % n;
-  else if (at_ >= 0 && (e->key() == Qt::Key_Up || e->key() == Qt::Key_Down)) { c_[at_].second = std::clamp(c_[at_].second + (e->key() == Qt::Key_Up ? .02f : -.02f), 0.f, 1.f); emit edited(c_); }
+  else if (at_ >= 0 && (e->key() == Qt::Key_Up || e->key() == Qt::Key_Down)) put(at_, c_[at_].first, c_[at_].second + (e->key() == Qt::Key_Up ? 1.f : -1.f) * (e->modifiers() & Qt::ShiftModifier ? 10 : 1) / unit);
   else if (at_ > 0 && at_ < n - 1 && (e->key() == Qt::Key_Delete || e->key() == Qt::Key_Backspace)) { c_.erase(c_.begin() + at_); at_ = -1; emit edited(c_); }
   else return QWidget::keyPressEvent(e);
-  update();
+  update(); emit picked();
 }
-QDialog* openCurve(QWidget* parent, const QString& title, const Curve& c, std::function<void(const Curve&)> set) {
+QDialog* openCurve(QWidget* parent, const QString& title, const Curve& c, std::function<void(const Curve&)> set, int unit) {
   auto* d = new QDialog(parent); d->setAttribute(Qt::WA_DeleteOnClose); d->setWindowTitle(title); d->resize(380, 400);
-  auto* v = new QVBoxLayout(d); auto* e = new CurveEdit; e->set(c); v->addWidget(e, 1); auto* row = new QHBoxLayout; v->addLayout(row);
+  auto* v = new QVBoxLayout(d); auto* e = new CurveEdit; e->unit = unit; e->set(c); v->addWidget(e, 1);
+  auto* nums = new QHBoxLayout; QSpinBox* n[2]; const QString names[] = {QObject::tr("Input"), QObject::tr("Output")}; for (int k = 0; k < 2; ++k) { n[k] = new QSpinBox; n[k]->setRange(0, unit); n[k]->setSuffix(unit == 100 ? " %" : QString()); n[k]->setEnabled(false); n[k]->setAccessibleName(names[k]); n[k]->setObjectName(k ? "curveOut" : "curveIn"); nums->addWidget(new QLabel(names[k])); nums->addWidget(n[k]); } nums->addStretch(); v->addLayout(nums);
+  QObject::connect(e, &CurveEdit::picked, d, [e, a = n[0], b = n[1], unit] { const int i = e->at(), last = int(e->curve().size()) - 1; const bool on = i >= 0 && i <= last; a->setEnabled(on && i > 0 && i < last); b->setEnabled(on); if (!on) return; const QSignalBlocker x(a), y(b); a->setValue(int(std::lround(e->curve()[i].first * unit))); b->setValue(int(std::lround(e->curve()[i].second * unit))); });
+  QObject::connect(n[0], &QSpinBox::valueChanged, e, [e, unit](int v) { if (e->at() >= 0) e->put(e->at(), float(v) / unit, e->curve()[e->at()].second); }); QObject::connect(n[1], &QSpinBox::valueChanged, e, [e, unit](int v) { if (e->at() >= 0) e->put(e->at(), e->curve()[e->at()].first, float(v) / unit); }); auto* row = new QHBoxLayout; v->addLayout(row);
   const std::pair<QString, std::function<float(float)>> shapes[] = {{QObject::tr("Straight"), nullptr}, {QObject::tr("Inverted"), [](float x) { return 1 - x; }}, {QObject::tr("Soft"), [](float x) { return std::sqrt(x); }}, {QObject::tr("Hard"), [](float x) { return x * x; }},
                                                                  {QObject::tr("S shape"), [](float x) { return x * x * (3 - 2 * x); }}, {QObject::tr("Switch"), [](float x) { return x < .5f ? 0.f : 1.f; }}};
   for (auto& [name, f] : shapes) { auto* b = new QPushButton(name); b->setAutoDefault(false); row->addWidget(b);
-    QObject::connect(b, &QPushButton::clicked, d, [=, f = f] { Curve n; if (f) for (int i = 0; i <= 8; ++i) n.push_back({i / 8.f, f(i / 8.f)}); e->set(n); set(n); }); }
+    QObject::connect(b, &QPushButton::clicked, d, [=, f = f] { Curve n; if (f) for (int i = 0; i <= 8; ++i) n.push_back({i / 8.f, f(i / 8.f)}); e->set(n); emit e->picked(); set(n); }); }
   QObject::connect(e, &CurveEdit::edited, d, set); d->show(); return d;
 }
-QWidget* curveButton(const QString& name, std::function<Curve()> get, std::function<void(const Curve&)> set, QWidget* parent) {
+QWidget* curveButton(const QString& name, std::function<Curve()> get, std::function<void(const Curve&)> set, QWidget* parent, int unit) {
   class B : public QToolButton { public: std::function<Curve()> get; void paintEvent(QPaintEvent* e) override { QToolButton::paintEvent(e); QPainter p(this); p.setRenderHint(QPainter::Antialiasing); const QRectF b = QRectF(rect()).adjusted(8, 5, -8, -5); const Curve c = get();
       QPolygonF l; for (int i = 0; i <= 40; ++i) l << QPointF(b.left() + b.width() * i / 40, b.bottom() - b.height() * evalCurve(c, i / 40.f)); p.setPen(QPen(isEnabled() ? accent : dim, 1.5)); p.drawPolyline(l); } };
   auto* b = new B; b->setParent(parent); b->get = get; b->setFixedSize(64, 26); b->setToolTip(name); b->setAccessibleName(name); b->setFocusPolicy(Qt::TabFocus);
-  QObject::connect(b, &QToolButton::clicked, b, [=] { openCurve(b->window(), name, get(), [=, p = QPointer<QWidget>(b)](const Curve& c) { set(c); if (p) p->update(); }); }); return b;
+  QObject::connect(b, &QToolButton::clicked, b, [=] { openCurve(b->window(), name, get(), [=, p = QPointer<QWidget>(b)](const Curve& c) { set(c); if (p) p->update(); }, unit); }); return b;
 }
 
 // ---------------------------------------------------------------- layers

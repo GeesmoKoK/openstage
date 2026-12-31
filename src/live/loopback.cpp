@@ -14,7 +14,7 @@ using namespace sonora;
 
 class Loopback : public dsp::Base, public LoopbackApi, private GroupMember {
  public:
-  enum { REC, PLAY, MODE, REV, UNDO, CLEAR, BARS, SYNC, FADETIME, SPEED, LEVEL, MONITOR, FEEDBACK, FROM, GROUP, FADE, ONSELECT, ONCLOCK };
+  enum { REC, PLAY, MODE, REV, UNDO, CLEAR, BARS, SYNC, FADETIME, SPEED, LEVEL, MONITOR, FEEDBACK, FROM, GROUP, FADE, ONSELECT, ONCLOCK, TEMPO };
   static constexpr int kMaxSec = 180, kC = 1024, kXf = 256;
   Loopback() {
     add("Record", "", 0, 1, 0, true, 2); add("Play", "", 0, 1, 0, true, 2);
@@ -29,6 +29,7 @@ class Loopback : public dsp::Base, public LoopbackApi, private GroupMember {
     add("Group", "", 0, 26, 0, true, 27);                            // shared with the playbacks
     add("Fade", "", 0, 1, 0, true, 2);                               // down to silence in the time of Fade Out, then stop; off again brings it back
     for (const char* n : {"On Select", "On Clock Start"}) add(n, "", 0, 4, 0, true, 5);   // nothing, clear, play, record, clear and record
+    add("Set Tempo", "", 0, 1, 0, true, 2);                          // the first take without Sync and Length sets the tempo and starts the clock
   }
   ~Loopback() override { leave(); }
   void onPrepare() override {
@@ -50,6 +51,7 @@ class Loopback : public dsp::Base, public LoopbackApi, private GroupMember {
   double length() const override { return (double)len_ / sr_; }
   std::vector<float> peaks() const override { std::vector<float> o((size_t)((len_ + kC - 1) / kC)); for (size_t i = 0; i < o.size(); ++i) o[i] = seen_[i].load(std::memory_order_relaxed); return o; }
 
+  double takeTempo() override { return tempo_.load(std::memory_order_relaxed) > 0 ? tempo_.exchange(0) : 0; }
   double rate() const override { return sr_; }
   std::vector<float> audio() const override {
     if (st_ == Recording || st_ == Overdubbing) return {};
@@ -82,6 +84,7 @@ class Loopback : public dsp::Base, public LoopbackApi, private GroupMember {
     if (int c = rec_.exchange(0)) pend_ = c == 1 ? pRec : (st_ == Armed ? 0 : pRecEnd), st_ = c == 1 && st_ == Empty ? Armed : c == 2 && st_ == Armed ? Empty : st_.load();
     if (int c = play_.exchange(0)) pend_ = c == 1 ? pPlay : pStop;
     if (flip_.exchange(false)) for (size_t c = 0; c < nc_; ++c) which_[c] ^= dirty_[c], flipXf_ = kXf, seen_[c].store(peak_[which_[c]][c], std::memory_order_relaxed);
+    bpm_ = std::max(1.0, t.bpm); bar_ = t.tsNum * 4.0 / std::max(1, t.tsDen);
     const double spb = sr_ * 60 / std::max(1.0, t.bpm), bar = t.tsNum * 4.0 / std::max(1, t.tsDen);
     int64_t due = !pend_ ? -1 : 0;
     if (pend_ && pb(SYNC) && t.playing) due = std::llround((std::ceil(t.ppq / bar - 1e-6) * bar - t.ppq) * spb);
@@ -152,6 +155,10 @@ class Loopback : public dsp::Base, public LoopbackApi, private GroupMember {
     pos_ = pb(REV) ? (double)(len_ - 1) : 0; gain_ = 1; wet_ = 0; tail_ = pb(REV) ? 0 : kXf; stopping_ = false;
     st_ = overdub ? Overdubbing : Playing; Base::setParam(PLAY, 1); if (!overdub) quiet(REC);
     std::fill(dirty_.begin(), dirty_.end(), 0);
+    if (pb(TEMPO) && !pb(SYNC) && !pi(BARS)) {   // as many whole bars as come nearest to the present tempo
+      const double one = bar_ * 60 * sr_ / (double)len_, n = std::max(1.0, bpm_ / one), lo = std::floor(n), hi = lo + 1, b = one * (bpm_ / (one * lo) < one * hi / bpm_ ? lo : hi);
+      if (b >= 20 && b <= 400) { tempo_ = b; ran_ = true; }   // the clock that starts now is ours: On Clock Start does not act
+    }
   }
   float* cell(int64_t k) { const size_t c = (size_t)(k / kC); return buf_[which_[c]].get() + k * 2; }
   void get(int64_t k, float o[2]) { const float* s = cell(k); o[0] = s[0]; o[1] = s[1]; }
@@ -170,6 +177,7 @@ class Loopback : public dsp::Base, public LoopbackApi, private GroupMember {
   std::vector<float> peak_[2]; std::vector<std::atomic<float>> seen_;   // highest level of each chunk: of both copies, and of the one that is heard
   std::atomic<int> rec_{0}, play_{0}, gRec_{0}, gPlay_{0}; double lastSample_ = -1; bool ran_ = false; std::atomic<bool> flip_{false}, clear_{false}, busy_{false};
   std::atomic<State> st_{Empty}; std::atomic<int64_t> len_{0}; std::atomic<double> shownPos_{0};
+  std::atomic<double> tempo_{0}; double bpm_ = 120, bar_ = 4;
   double pos_ = 0; int pend_ = 0, tail_ = 0, flipXf_ = 0; float gain_ = 0, wet_ = 0; bool stopping_ = false, slow_ = false;
 };
 }  // namespace

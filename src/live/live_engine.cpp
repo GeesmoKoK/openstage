@@ -106,6 +106,7 @@ struct Inst {                        // a plug-in; lives as long as its slot, wh
   std::map<int, float> params; Bytes state; std::string file;   // what the concert last asked for
   std::atomic<bool> bypass{false}; int mBypass = -1;
   float wet = 1; bool off = false;   // audio thread
+  LoopbackApi* loop = nullptr;
 };
 struct Delay { std::vector<float> b[2]; int at = 0; };
 struct Held { int16_t port; uint8_t ch, note, outSt, out; };
@@ -143,7 +144,7 @@ struct GStrip {                      // a strip as compiled from the concert; ne
   uint8_t vel[128]; float noteFactor[128];
   struct { int bus; SendMode mode; } sends[kSends]; int nSends = 0;
   int outPort = -1, outCh = 0, program = -1, msb = -1, lsb = -1;
-  int latency = 0;
+  int latency = 0; bool rings = false;   // left alone after a patch change until it is silent by itself
 };
 struct Entry { std::shared_ptr<GStrip> g; bool tail = false, kill = false; int from = 0; /* entry that plays our instrument */ bool shared = false; };
 
@@ -267,7 +268,7 @@ struct LiveEngine::Impl : AudioCallback {
       if (now.count(k)) continue;
       auto p = ProcessorRegistry::create(w->id);
       if (!p) continue;
-      auto i = std::make_shared<Inst>(); i->id = w->id; i->p = std::move(p); i->off = w->bypass; i->wet = w->bypass ? 0.f : 1.f;
+      auto i = std::make_shared<Inst>(); i->id = w->id; i->p = std::move(p); i->loop = dynamic_cast<LoopbackApi*>(i->p.get()); i->off = w->bypass; i->wet = w->bypass ? 0.f : 1.f;
       if (auto* o = dynamic_cast<OfflineAware*>(i->p.get())) o->setOffline(offline);
       i->p->prepare(sr, maxBlock); now[k] = i;
     }
@@ -319,6 +320,8 @@ struct LiveEngine::Impl : AudioCallback {
     g->outPort = outs.id(s.midiOut); g->outCh = std::clamp(s.midiOutChannel, 1, 16) - 1; g->program = s.program; g->msb = s.bankMsb; g->lsb = s.bankLsb;
     if (g->instr.i) g->latency = g->instr.i->p->latencySamples();
     for (auto& f : g->fx) if (!f.i->bypass) g->latency += f.i->p->latencySamples();
+    auto player = [](const std::shared_ptr<Inst>& i) { return i && (dynamic_cast<PlaybackApi*>(i->p.get()) || dynamic_cast<LoopbackApi*>(i->p.get())); };
+    g->rings = g->type == StripType::Instrument && g->midi.empty() && !player(g->instr.i) && std::none_of(g->fx.begin(), g->fx.end(), [&](auto& f) { return player(f.i); });   // a player or a latched arpeggio would never end
     return g;
   }
 
@@ -909,7 +912,7 @@ struct LiveEngine::Impl : AudioCallback {
     const bool holding = st.nHeld > 0 || st.pedalNotes > 0; float fadeTo = 1, fadeSec = 0.01f;
     if (e.tail) {
       st.age = holding || (s.type == StripType::Aux && tails) ? 0 : st.age + n; st.quiet = sum < 1e-5f * (float)n ? st.quiet + n : 0;
-      if (e.kill || st.age > silence * sr) { fadeTo = 0; fadeSec = e.kill ? 0.01f : 0.05f; }
+      if (e.kill || (!s.rings && st.age > silence * sr)) { fadeTo = 0; fadeSec = e.kill ? 0.01f : 0.05f; }
     } else st.age = st.quiet = 0;
     const float fstep = 1.f / (fadeSec * (float)sr), k5 = 1 - std::exp(-1.f / (0.005f * (float)sr));
 
@@ -1014,6 +1017,9 @@ struct LiveEngine::Impl : AudioCallback {
     meter(masterPeak, pk, n);
     if (tuning) if (const int c = heard >= 0 ? heard : g->tuner >= 0 ? g->e[(size_t)g->tuner].g->input : 0; c >= 0 && c < nIn) for (int i = 0; i < n; ++i) tune.push({in[c][i], 0});
     beats += n * bpm / 60 / sr; samples += n;
+    for (auto& e : g->e) for (auto& f : e.g->fx) if (f.i->loop) if (const double b = f.i->loop->takeTempo(); b > 0) {   // a free first take gives the tempo: bar one is where the loop began
+      bpm = b; countLeft = 0; beats = f.i->loop->position() * b / 60; playing = playingA = true;
+    }
     if (countLeft > 0 && (countLeft -= n) <= 0) { countLeft = 0; beats = 0; playing = true; }
   }
   void send(const GStrip& s, const MidiEvent& e) {

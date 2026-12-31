@@ -10,6 +10,7 @@
 #include <thread>
 #include "audio_file.h"
 #include "live/live_engine.h"
+#include "live/processors.h"
 #include "sonora/dsp_api.h"
 #include "sonora/processor_registry.h"
 using namespace osg;
@@ -244,6 +245,19 @@ static void reloads() {   // the present patch's program change once more
   auto again = [&] { r.e.setControl("f", 1); r.e.perform(Action::CurrentProgram, 9 / 127.f); r.run(0.01); r.e.poll(); return r.e.stripGain("s"); }; CHECK(again() != 0.5f, "stays as played"); r.e.settings().reload = true; CHECK(again() == 0.5f, "back as saved: %f", r.e.stripGain("s")); CHECK(!r.e.compareOn(), "and goes on from there");
 }
 
+static void tails() {   // the time limit for the previous patch does not hold for instruments, unless they would never end
+  for (int kind : {0, 1}) {
+    Rig r; auto& a = Rig::node(*r.setA, Node::Patch, "a"); Rig::node(*r.setA, Node::Patch, "b"); auto& s = Rig::strip(a, StripType::Instrument, "s"); if (kind) { Slot f; f.id = "osg.transpose"; if (!sonora::ProcessorRegistry::create(f.id)) f.id = "osg.arp"; s.midiFx.push_back(f); }
+    r.e.settings().silencePreviousSec = 0.5; r.go("a"); s.instrument.params.clear(); r.m(0xB0, 64, 127); r.m(0x90, 60, 127); r.run(0.1); r.e.selectPatch("b"); r.run(1.5); CHECK(kind || r.has(60), "held by the pedal"); r.m(0x80, 60, 0); r.m(0xB0, 64, 0); r.run(1); CHECK(r.no(60), "and ends");
+  }
+}
+static void looptempo() {   // a free first take gives the tempo and starts the clock
+  Rig r; auto& a = Rig::node(*r.setA, Node::Patch, "a"); auto& s = Rig::strip(a, StripType::Audio, "s"); s.input = 0; Slot l; l.id = "osg.loopback"; s.audioFx.push_back(l); r.go("a"); r.e.setTempo(120); auto p = r.e.processor("s", 0); CHECK(p, "loopback"); if (!p) return;
+  auto set = [&](const char* n, float v) { for (int i = 0; i < p->paramCount(); ++i) if (!std::strcmp(p->paramInfo(i).name, n)) p->setParam(p->paramInfo(i).id, v); };
+  set("Sync", 0); set("Set Tempo", 1); set("On Clock Start", 1); r.inHz = 300; r.inAmp = AMP; r.run(0.1); set("Record", 1); r.run(3.6); set("Record", 0); r.run(0.5); auto& lp = dynamic_cast<LoopbackApi&>(*p);
+  CHECK(std::fabs(r.e.tempo() - 4 * 2 * 60 / lp.length()) < 0.01 && std::fabs(r.e.tempo() - 133.3) < 1, "two bars: %f for %f s", r.e.tempo(), lp.length()); CHECK(r.e.playing() && lp.state() == LoopbackApi::Playing, "clock runs, loop stays"); CHECK(std::fabs(r.e.beats() * 60 / r.e.tempo() - lp.position()) < 0.001, "together: %f %f", r.e.beats(), lp.position());
+}
+
 static void programs() {
   Rig r; std::vector<Node*> p; for (auto* n : {"p0", "p1", "p2"}) { p.push_back(&Rig::node(*r.setA, Node::Patch, n)); p.back()->hasProgram = true; p.back()->program = (int)p.size() - 1; } auto& q = Rig::node(*r.setB, Node::Patch, "q"); q.hasProgram = q.hasBank = true; q.program = 1; q.bank = 2;
   std::vector<std::vector<uint8_t>> out; r.e.midiOut = [&](const std::string& port, const uint8_t* b, size_t n) { CHECK(port == "synth", "%s", port.c_str()); out.emplace_back(b, b + n); };
@@ -363,7 +377,7 @@ static void stress() {
 int main(int argc, char** argv) {
   QCoreApplication app(argc, argv); std::setlocale(LC_NUMERIC, "C");
   const auto tmp = std::filesystem::temp_directory_path() / ("openstage-live-" + newUid()); std::filesystem::create_directories(tmp);
-  if (argc < 2) { levels(); routing(); notes(); overrides(); patchChange(); programs(); steps(); reloads(); controls(); clocks(); audioIn(tmp.string()); tunerMute(); alias(); }
+  if (argc < 2) { levels(); routing(); notes(); overrides(); patchChange(); programs(); steps(); reloads(); tails(); looptempo(); controls(); clocks(); audioIn(tmp.string()); tunerMute(); alias(); }
   stress();
   std::filesystem::remove_all(tmp);
   std::puts(fails ? "live FAILED" : "live ok"); return fails != 0;

@@ -103,7 +103,7 @@ function __reset() { if (typeof Reset === 'function') Reset(); }
 
 class Script : public Processor, public ScriptApi, public OfflineAware {
  public:
-  static constexpr int kMax = 128, kCallMs = 100, kCompileMs = 1000;
+  static constexpr int kMax = 128, kCallMs = 500, kCompileMs = 1000;
   Script() : th_([this] { work(); }), dog_([this] { watch(); }) {}
   ~Script() override {
     quit_ = true; poke();

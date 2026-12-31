@@ -27,6 +27,7 @@ struct LoopbackApi {                  // osg.loopback
   virtual double length() const = 0;
   virtual std::vector<float> peaks() const = 0;                           // of the whole loop, evenly spaced
   virtual double rate() const = 0;
+  virtual double takeTempo() = 0;                                        // tempo of a free first take that has just ended, once; else 0
   virtual std::vector<float> audio() const = 0;                          // left, right, ...; empty while it is being recorded
   virtual void setAudio(const std::vector<float>&) = 0;                  // replaces the loop, which then stands still
 };

@@ -70,7 +70,7 @@ void SlotButton::choose(const std::string& id, const QString& name) {
   });
   emit openWindow(q(strip), where);
 }
-void SlotButton::bypass() { if (s_.slot(strip, slot)) s_.edit(tr("Bypass"), [&] { auto* x = s_.slot(strip, slot); x->bypass = !x->bypass; }); }
+void SlotButton::bypass() { if (s_.slot(strip, slot)) s_.edit(tr("Bypass"), [&] { auto* x = s_.slot(strip, slot); x->bypass = !x->bypass; }); Mapping m; m.kind = Mapping::Plugin; m.strip = strip; m.slot = slot; m.paramId = -1; s_.touch(m); }
 void SlotButton::clear() {
   if (!s_.slot(strip, slot)) return;
   s_.edit(tr("Remove %1").arg(q(s_.slot(strip, slot)->name)), [&] { Strip* st = findStrip(s_.root(), strip); if (slot < 0) st->instrument = {}; else { auto& v = slot >= 100 ? st->midiFx : st->audioFx; v.erase(v.begin() + slot % 100); s_.shiftSlots(strip, slot, -1, slot); } });

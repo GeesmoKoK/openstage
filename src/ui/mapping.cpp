@@ -1,4 +1,5 @@
 #include "mapping.h"
+#include "format/mapping.h"
 #include <QHBoxLayout>
 #include <QListWidget>
 #include <QPushButton>
@@ -42,7 +43,7 @@ void MappingBrowser::fill() {
     auto plug = [&](const Slot& sl, int index) {
       if (sl.id.empty() || sl.id == "foreign") return;
       auto p = s_.engine.processor(st->uid, index); std::shared_ptr<sonora::Processor> mine; if (!p) mine = p = sonora::ProcessorRegistry::create(sl.id); if (!p) return;
-      auto* pb = branch(plugs, q(st->name) + " / " + q(sl.name), "plug"); Mapping k; k.kind = Mapping::Plugin; k.strip = st->uid; k.slot = index;
+      auto* pb = branch(plugs, q(st->name) + " / " + q(sl.name), "plug"); Mapping k; k.kind = Mapping::Plugin; k.strip = st->uid; k.slot = index; k.paramId = format::kBypassParam; leaf(pb, tr("Bypass"), k);
       for (int i = 0; i < p->paramCount(); ++i) { const auto pi = p->paramInfo(i); k.paramId = pi.id; leaf(pb, QString::fromUtf8(pi.name), k); }
     };
     plug(st->instrument, -1); for (size_t i = 0; i < st->audioFx.size(); ++i) plug(st->audioFx[i], int(i)); for (size_t i = 0; i < st->midiFx.size(); ++i) plug(st->midiFx[i], 100 + int(i));
@@ -126,7 +127,7 @@ void MappingPanel::fillForm() {
     l->addRow(tr("Each press"), box);
   }
   auto* shape = new QWidget; auto* sl = new QHBoxLayout(shape); sl->setContentsMargins(0, 0, 0, 0);
-  sl->addWidget(curveButton(tr("Graph"), [this, r] { const auto* e = effectiveMappings(s_.nodePath(), control_.toStdString()); return e && r < int(e->size()) ? (*e)[r].curve : Curve(); }, [this](const Curve& c) { change(tr("Change graph"), [&](Mapping& k) { k.curve = c; }, true); }, shape));
+  sl->addWidget(curveButton(tr("Graph"), [this, r] { const auto* e = effectiveMappings(s_.nodePath(), control_.toStdString()); return e && r < int(e->size()) ? (*e)[r].curve : Curve(); }, [this](const Curve& c) { change(tr("Change graph"), [&](Mapping& k) { k.curve = c; }, true); }, shape, 100));
   auto* inv = new QPushButton(tr("Invert")); inv->setCheckable(true); inv->setChecked(m.min > m.max); sl->addWidget(inv); connect(inv, &QPushButton::clicked, this, [this] { change(tr("Invert the range"), [](Mapping& k) { std::swap(k.min, k.max); }); }); l->addRow(tr("Graph"), shape);
   auto* saved = new QWidget; auto* vl = new QHBoxLayout(saved); vl->setContentsMargins(0, 0, 0, 0); auto* has = tick(tr("Saved value"), m.hasSaved, [this](Mapping& k, bool x) { k.hasSaved = x; if (x) k.saved = s_.engine.controlValue(control_.toStdString()); }); has->setText({}); has->setAccessibleName(tr("Saved value")); vl->addWidget(has);
   auto* sv = percent(tr("Saved value amount"), m.saved, [](Mapping& k, float x) { k.saved = x; k.hasSaved = true; }); sv->setEnabled(m.hasSaved); vl->addWidget(sv); l->addRow(tr("Saved value"), saved);

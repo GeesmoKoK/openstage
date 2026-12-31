@@ -15,8 +15,11 @@ class CurveEdit : public QWidget {       // drag points; double click adds or re
   const Curve& curve() const { return c_; }
   QPointF pointAt(float x, float y) const;
   QSize sizeHint() const override { return {260, 240}; }
+ int at() const { return at_; }
+  void put(int i, float x, float y);                  // between its neighbours; the ends keep their input
+  int unit = 127;                                     // how values are written: 0 to 127, or percent
  signals:
-  void edited(const osg::Curve&);
+  void edited(const osg::Curve&); void picked();
  protected:
   void paintEvent(QPaintEvent*) override;
   void mousePressEvent(QMouseEvent*) override;
@@ -29,8 +32,8 @@ class CurveEdit : public QWidget {       // drag points; double click adds or re
   Curve c_; int at_ = -1;
 };
 // Non-modal window with shapes; every change is passed on at once.
-QDialog* openCurve(QWidget* parent, const QString& title, const Curve&, std::function<void(const Curve&)>);
-QWidget* curveButton(const QString& name, std::function<Curve()> get, std::function<void(const Curve&)> set, QWidget* parent);
+QDialog* openCurve(QWidget* parent, const QString& title, const Curve&, std::function<void(const Curve&)>, int unit = 127);
+QWidget* curveButton(const QString& name, std::function<Curve()> get, std::function<void(const Curve&)> set, QWidget* parent, int unit = 127);
 
 class LayerEditor : public QWidget {
   Q_OBJECT

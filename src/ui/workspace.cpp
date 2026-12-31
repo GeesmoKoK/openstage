@@ -66,7 +66,7 @@ ControlView Workspace::view(const ScreenControl& c) const {
     case ControlType::MidiActivity: v.value = s_.now() - s_.lastMidi < 150; v.color = on; break;
     case ControlType::Smart:
       if (m && m->kind == Mapping::DoAction) v.toggle = true;
-      else if (m && m->kind == Mapping::Plugin) { if (auto p = e.processor(m->strip, m->slot)) for (int i = 0; i < p->paramCount(); ++i) if (auto k = p->paramInfo(i); k.id == m->paramId) v.toggle = k.stepped && k.max - k.min == 1; }
+      else if (m && m->kind == Mapping::Plugin) { v.toggle = m->paramId == -1; if (auto p = e.processor(m->strip, m->slot)) for (int i = 0; i < p->paramCount(); ++i) if (auto k = p->paramInfo(i); k.id == m->paramId) v.toggle = k.stepped && k.max - k.min == 1; }
       else if (m) v.toggle = m->param == StripParam::Mute || m->param == StripParam::Solo;
       if (v.toggle) v.text = v.label;
       break;
