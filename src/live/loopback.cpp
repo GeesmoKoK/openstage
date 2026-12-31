@@ -179,7 +179,13 @@ bool saveLoop(const LoopbackApi& l, const std::string& file, int bits, std::stri
   auto f = createAudioWriter(file, w, error); return f && f->write(x.data(), x.size() / 2) && f->close();
 }
 bool loadLoop(LoopbackApi& l, const std::string& file, std::string* error) {
-  { auto d = openAudioFile(file, error); if (!d) return false; if (d->sampleRate > 0 && d->frames > (int64_t)d->sampleRate * Loopback::kMaxSec) { if (error) *error = "A loop can last three minutes at most"; return false; } }
+  {  // counted, since the length a file states may be missing or wrong
+    auto d = openAudioFile(file, error); if (!d) return false;
+    if (d->sampleRate <= 0 || d->channels < 1 || d->channels > 64) { if (error) *error = "The file cannot be used as a loop"; return false; }
+    std::vector<float> b((size_t)d->channels * 4096); const int64_t most = (int64_t)d->sampleRate * Loopback::kMaxSec; int64_t n = 0;
+    for (size_t k; n <= most && (k = d->read(b.data(), 4096)) > 0;) n += (int64_t)k;
+    if (n > most) { if (error) *error = "A loop can last three minutes at most"; return false; }
+  }
   QTemporaryDir dir; const std::string at = dir.filePath("loop.wav").toStdString();   // at the rate of the engine
   std::vector<std::vector<float>> c; int sr = 0;
   if (!importAudioFile(file, at, (int)std::lround(l.rate()), 32, error) || !readWholeFile(at, c, sr, error)) return false;
