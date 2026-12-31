@@ -25,7 +25,12 @@ struct LoopbackApi {                  // osg.loopback
   virtual double position() const = 0;                                    // seconds in the loop
   virtual double length() const = 0;
   virtual std::vector<float> peaks() const = 0;                           // of the whole loop, evenly spaced
+  virtual double rate() const = 0;
+  virtual std::vector<float> audio() const = 0;                          // left, right, ...; empty while it is being recorded
+  virtual void setAudio(const std::vector<float>&) = 0;                  // replaces the loop, which then stands still
 };
+bool saveLoop(const LoopbackApi&, const std::string& file, int bits, std::string* error);
+bool loadLoop(LoopbackApi&, const std::string& file, std::string* error);
 struct ChordApi {                     // osg.chord in Multi mode: every key has its own chord
   virtual ~ChordApi() = default;
   virtual void setChord(int key, const std::vector<int>& offsets) = 0;    // semitones from the key, at most 8; empty = key silent

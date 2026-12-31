@@ -19,6 +19,7 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QScrollArea>
+#include <QSettings>
 #include <QVBoxLayout>
 #include <cmath>
 #include <cstring>
@@ -44,7 +45,7 @@ QStringList valueNames(const std::string& id, const std::string& param) {
     {"sonora.rotary/Speed", "Stopped|Slow|Fast"}, {"sonora.piano/Type", "Piano|Electric"}, {"sonora.autotune/Key", "C|C#|D|D#|E|F|F#|G|G#|A|A#|B"}, {"sonora.autotune/Scale", "Chromatic|Major|Minor|Harmonic minor|Major pentatonic|Minor pentatonic|Dorian|Mixolydian|Blues|Own notes"},
     {"sonora.vocoder/Carrier", "Saw inside|Side chain|Noise"}, {"sonora.synth/Arp Mode", "Up|Down|Up and down|Random|As played"}, {"sonora.organ/Perc Harmonic", "2nd|3rd"}, {"sonora.organ/Perc Decay", "Fast|Slow"}, {"sonora.filter/Mode", "Low 12|Low 24|High 12|High 24|Band|Notch|Peak|All-pass|Ladder"},
     {"sonora.testtone/Waveform", "Sine|Square|Saw|Triangle|Sweep|White|Pink|Brown|Impulse|Silence"}, {"sonora.noisegen/Color", "White|Pink|Brown|Blue"}, {"sonora.metronome/Sound", "Click|Wood|Hat|Beep"}, {"sonora.spectrum/Channel", "Mid|Left|Right|Side"},
-    {"osg.playback/Snap", "Off|Beat|Bar|Cycle|Marker"}, {"osg.playback/Play From", "Start|Where it stopped|Current marker"}, {"osg.playback/Keys", "Off|Any key plays|Keys pick markers"}, {"osg.loopback/Mode", "Overdub|Replace"}, {"osg.loopback/Play From", "Start|Where it stopped"},
+    {"osg.playback/Snap", "Off|Beat|Bar|Cycle|Marker"}, {"osg.playback/Play From", "Start|Where it stopped|Current marker"}, {"osg.playback/Keys", "Off|Any key plays|Keys pick markers"}, {"osg.loopback/Mode", "Overdub|Replace"}, {"osg.loopback/On Select", "Nothing|Clear|Play|Record|Clear and record"}, {"osg.loopback/On Clock Start", "Nothing|Clear|Play|Record|Clear and record"}, {"osg.loopback/Play From", "Start|Where it stopped"},
     {"osg.random/Event", "Velocity|Note|Timing|Pitch bend|Aftertouch|Controller"}, {"osg.random/Direction", "Both|Up|Down"}, {"osg.arp/Order", "Up|Down|Up and down|Down and up|Outside in|Random|As played|Chord"}, {"osg.velocity/Mode", "Compress|Add and scale|Range"}, {"osg.chord/Mode", "One chord|A chord per key"}, {"osg.arp/Start On", "The key|The next step"}, {"osg.transpose/Root", "C|C#|D|D#|E|F|F#|G|G#|A|A#|B"}};
   const char* n = v.value(key); return n ? t(n) : QStringList();
 }
@@ -204,6 +205,15 @@ void PluginWindow::build() {
     live_.push_back([this, st] { if (auto* y = s_.slot(st, slot_)) file_->setText(y->file.empty() ? tr("No file") : QFileInfo(q(y->file)).fileName()); });
   }
   if (dynamic_cast<PlaybackApi*>(raw) || dynamic_cast<LoopbackApi*>(raw)) { auto* w = new WaveView(s_, st, slot_, proc_); bv->addWidget(w); live_.push_back([w] { w->update(); }); }
+  if (auto* lp = dynamic_cast<LoopbackApi*>(raw)) {
+    auto* row = new QHBoxLayout; auto *out = new QPushButton(tr("Export loop...")), *in = new QPushButton(tr("Import loop...")); out->setObjectName("loopExport"); in->setObjectName("loopImport"); row->addWidget(out); row->addWidget(in); row->addStretch(); bv->addLayout(row);
+    live_.push_back([lp, out] { const auto s = lp->state(); out->setEnabled(s == LoopbackApi::Playing || s == LoopbackApi::Stopped); });
+    auto ask = [this, proc = proc_, lp](bool save) {
+      auto* d = new QFileDialog(this, save ? tr("Export loop") : tr("Import loop"), QSettings().value("loop/dir").toString(), save ? tr("WAV (*.wav)") : tr("Audio (*.wav *.aif *.aiff *.flac *.mp3 *.ogg)")); d->setAttribute(Qt::WA_DeleteOnClose); if (save) { d->setAcceptMode(QFileDialog::AcceptSave); d->setDefaultSuffix("wav"); } else d->setFileMode(QFileDialog::ExistingFile);
+      connect(d, &QFileDialog::fileSelected, this, [this, proc, lp, save](const QString& f) { QSettings().setValue("loop/dir", QFileInfo(f).absolutePath()); std::string e; if (save ? saveLoop(*lp, f.toStdString(), s_.engine.settings().recordBits, &e) : loadLoop(*lp, f.toStdString(), &e)) return; auto* m = new QMessageBox(QMessageBox::Warning, save ? tr("Export loop") : tr("Import loop"), q(e), QMessageBox::Ok, this); m->setAttribute(Qt::WA_DeleteOnClose); m->open(); });
+      d->open(); };
+    connect(out, &QPushButton::clicked, this, [ask] { ask(true); }); connect(in, &QPushButton::clicked, this, [ask] { ask(false); });
+  }
   if (auto* sc = dynamic_cast<ScriptApi*>(raw)) {
     auto* e = new QPlainTextEdit(q(sc->script())); e->setObjectName("script"); e->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont)); e->setMinimumSize(520, 240); e->setAccessibleName(tr("Script")); bv->addWidget(e, 1); auto* run = new QPushButton(tr("Run script")); auto* err = new QLabel; err->setProperty("role", "warn"); auto* row = new QHBoxLayout; row->addWidget(run); row->addWidget(err, 1); bv->addLayout(row); log_ = new QPlainTextEdit; log_->setReadOnly(true); log_->setMaximumHeight(80); log_->setMaximumBlockCount(500); bv->addWidget(log_);
     connect(run, &QPushButton::clicked, this, [this, e, sc, st] { const auto t = e->toPlainText().toStdString(); s_.edit(tr("Change script"), [&] { if (auto* y = s_.slot(st, slot_)) y->state.assign(t.begin(), t.end()); }); sc->setScript(t); });

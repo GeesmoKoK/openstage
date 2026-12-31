@@ -319,18 +319,20 @@ void StripsView::openAddDialog() {
 }
 void StripsView::removeSelected() {
   Strip* s = s_.strip(); if (!s || s->type == StripType::Master) return;
-  const std::string id = s->uid;
+  const std::string id = s->uid; s_.captureStates();
   s_.edit(tr("Delete strip"), [&] {
+    keepShared(s_.root(), {id});
     if (auto* n = s_.ownerOf(id)) std::erase_if(n->strips, [&](auto& x) { return x->uid == id; });
-    std::function<void(Node&)> walk = [&](Node& n) { for (auto& [_, v] : n.mappings) std::erase_if(v, [&](auto& m) { return m.kind <= Mapping::Plugin && m.strip == id; }); for (auto& x : n.strips) if (x->aliasOf == id) x->aliasOf.clear(); for (auto& c : n.children) walk(*c); };
+    std::function<void(Node&)> walk = [&](Node& n) { for (auto& [_, v] : n.mappings) std::erase_if(v, [&](auto& m) { return m.kind <= Mapping::Plugin && m.strip == id; }); for (auto& c : n.children) walk(*c); };
     walk(s_.root());
   });
 }
 void StripsView::copySelected() { if (s_.strip()) { s_.captureStates(); stripClip = cloneStrip(*s_.strip(), false); } }
-void StripsView::paste() {
+void StripsView::paste(bool alias) {
   if (!stripClip) return;
-  std::string id;
-  s_.edit(tr("Paste strip"), [&] { auto c = cloneStrip(*stripClip, true); id = c->uid; Node& n = s_.node(); size_t at = n.strips.size(); for (size_t i = 0; i < n.strips.size(); ++i) if (n.strips[i].get() == s_.strip()) at = i + 1; n.strips.insert(n.strips.begin() + at, std::move(c)); });
+  std::string id; const std::string owner = stripClip->aliasOf.empty() ? stripClip->uid : stripClip->aliasOf;
+  alias = alias && stripClip->type == StripType::Instrument && findStrip(s_.root(), owner);   // the original may be gone: then a copy
+  s_.edit(alias ? tr("Paste as alias") : tr("Paste strip"), [&] { auto c = cloneStrip(*stripClip, true); id = c->uid; if (alias) { c->aliasOf = owner; c->instrument = {}; } Node& n = s_.node(); size_t at = n.strips.size(); for (size_t i = 0; i < n.strips.size(); ++i) if (n.strips[i].get() == s_.strip()) at = i + 1; n.strips.insert(n.strips.begin() + at, std::move(c)); });
   s_.selectStrip(id);
 }
 void StripsView::duplicateSelected() { if (!s_.strip()) return; auto keep = std::move(stripClip); copySelected(); paste(); stripClip = std::move(keep); }

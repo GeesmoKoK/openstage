@@ -213,13 +213,15 @@ class RtAudioDriver : public sonora::IAudioDriver {
   static int callback(void* outBuf, void* inBuf, unsigned n, double, RtAudioStreamStatus status, void* user) {
     auto& d = *static_cast<RtAudioDriver*>(user);
     if (d.dead_) return 2;  // the device is gone: abort instead of spinning on write errors
-    if (status) ++d.xruns_;
+    const auto began = Clock::now();
     float* out[kMaxCh];
     const float* in[kMaxCh];
     for (int c = 0; c < d.nOut_; ++c) out[c] = static_cast<float*>(outBuf) + (size_t)c * n;
     for (int c = 0; c < d.nIn_; ++c) in[c] = static_cast<const float*>(inBuf) + (size_t)c * n;
     d.cb_->audioCallback(in, d.nIn_, out, d.nOut_, (int)n);
-    d.lastCb_.store(Clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+    const auto ended = Clock::now();
+    if (status || std::chrono::duration<double>(ended - began).count() * d.sr_ > n) ++d.xruns_;   // some systems do not report it: slower than the sound also counts
+    d.lastCb_.store(ended.time_since_epoch().count(), std::memory_order_relaxed);
     return 0;
   }
 

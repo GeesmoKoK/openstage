@@ -31,7 +31,7 @@ int main(int argc, char** argv) {
   else {
     if (!audio) QTimer::singleShot(200, &w, [&w, error] { qWarning("%s", qPrintable(error)); w.action("settings")->trigger(); });
     if (s.recoverable()) w.offerRecovery();
-    else if (file.isEmpty() && !p.isSet("template")) { const int start = QSettings().value("start", 0).toInt(); if (start == 0) w.newDialog(); else if (start == 1 && !s.recent().isEmpty()) QTimer::singleShot(0, &w, [&] { w.openConcert(s.recent().first()); }); }
+    else if (file.isEmpty() && !p.isSet("template")) QTimer::singleShot(0, &w, [&] { w.startUp(QSettings().value("start", 0).toInt()); });
   }
   return app.exec();
 }

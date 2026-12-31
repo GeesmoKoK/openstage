@@ -51,7 +51,7 @@ class StripsView : public QWidget {
   bool flow() const { return flow_; }
   void addStrips(StripType, int count, bool alias = false);
   void openAddDialog();
-  void removeSelected(); void duplicateSelected(); void copySelected(); void paste();
+  void removeSelected(); void duplicateSelected(); void copySelected(); void paste(bool alias = false);
   void moveStrip(const std::string& uid, const std::string& before);
   QWidget* column(const std::string& uid) const;
  signals:

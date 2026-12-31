@@ -14,6 +14,9 @@ option(OPENSTAGE_DEPLOY "Make 'cmake --install' copy Qt next to the program (rel
 enable_testing()
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Qml)
 find_package(Qt6 QUIET OPTIONAL_COMPONENTS Pdf)   # pages of PDF files on the stage; without it a background shows pictures only
+if(UNIX AND NOT APPLE)
+  find_package(Qt6 REQUIRED COMPONENTS DBus)      # holds the screen saver off on stage
+endif()
 find_package(ZLIB REQUIRED)
 set(SONORA_INCLUDE_DIR ${CMAKE_SOURCE_DIR}/engine/include)
 add_subdirectory(engine/dsp)
@@ -28,6 +31,12 @@ target_link_libraries(tram_lib PUBLIC osg_media Qt6::Core Qt6::Gui Qt6::Widgets 
 if(TARGET Qt6::Pdf)
   target_link_libraries(tram_lib PUBLIC Qt6::Pdf)
   target_compile_definitions(tram_lib PUBLIC OPENSTAGE_PDF)
+endif()
+if(APPLE)
+  target_link_libraries(tram_lib PUBLIC "-framework IOKit" "-framework CoreFoundation")
+elseif(UNIX)
+  target_link_libraries(tram_lib PUBLIC Qt6::DBus)
+  target_compile_definitions(tram_lib PRIVATE OPENSTAGE_DBUS)
 endif()
 add_subdirectory(src/audio)
 if(EXISTS ${CMAKE_SOURCE_DIR}/src/main.cpp)

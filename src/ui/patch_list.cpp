@@ -147,9 +147,9 @@ void PatchList::paste() { std::vector<std::unique_ptr<Node>> v; for (auto& n : c
 void PatchList::duplicate() { auto ids = roots(s_, selected()); std::vector<std::unique_ptr<Node>> v; s_.captureStates(); for (auto& i : ids) { v.push_back(cloneNode(*pathTo(s_.root(), i.toStdString()).back(), true)); v.back()->name += tr(" copy").toStdString(); } insert(std::move(v), tr("Duplicate")); }
 void PatchList::remove() {
   const auto ids = roots(s_, selected()); if (ids.isEmpty()) return;
-  auto ps = patches(s_.root(), true); std::string next; bool passed = false; auto gone = [&](Node* n) { for (auto* k : pathTo(s_.root(), n->uid)) if (ids.contains(q(k->uid))) return true; return false; };
+  s_.captureStates(); auto ps = patches(s_.root(), true); std::string next; bool passed = false; auto gone = [&](Node* n) { for (auto* k : pathTo(s_.root(), n->uid)) if (ids.contains(q(k->uid))) return true; return false; };
   for (auto* n : ps) { if (gone(n)) passed = true; else { if (passed) { next = n->uid; break; } next = n->uid; } }
-  s_.edit(ids.size() == 1 ? tr("Delete %1").arg(q(pathTo(s_.root(), ids[0].toStdString()).back()->name)) : tr("Delete %1 items").arg(ids.size()), [&] { for (auto& i : ids) take(s_, i.toStdString()); });
+  s_.edit(ids.size() == 1 ? tr("Delete %1").arg(q(pathTo(s_.root(), ids[0].toStdString()).back()->name)) : tr("Delete %1 items").arg(ids.size()), [&] { std::vector<std::string> v; for (auto& i : ids) v.push_back(i.toStdString()); keepShared(s_.root(), v); for (auto& i : v) take(s_, i); });
   s_.selectNode(next.empty() ? s_.root().uid : next);
 }
 void PatchList::rename() { if (auto* i = tree->currentItem()) { tree->setFocus(); tree->editItem(i, 0); } }

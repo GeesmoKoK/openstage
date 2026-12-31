@@ -24,6 +24,7 @@
 #include <cstdio>
 #include <cstring>
 #include "live/processors.h"
+#include "ui/awake.h"
 #include "ui/controls.h"
 #include "ui/inspector.h"
 #include "ui/library.h"
@@ -121,7 +122,7 @@ static void round4() {
   // chords by ear
   r.s.edit("chord", [&] { Slot x; x.id = "osg.chord"; x.name = "Chords"; x.params[0] = 1; st().midiFx = {x}; }); wait(); auto* w = r.w.openPlugin(q(id), 100); CHECK(w); if (!w) return; auto* learn = w->findChild<QPushButton*>("chordLearn"); CHECK(learn); if (!learn) return;
   auto teach = [&](std::vector<int> n) { learn->setChecked(true); for (int k : n) { midi(r.s, 0x90, k, 80); midi(r.s, 0x80, k, 0); } wait(150); learn->setChecked(false); wait(); }; auto chord = [&](int k) { return dynamic_cast<ChordApi&>(*r.s.engine.processor(id, 100)).chord(k); };
-  teach({48, 60, 64, 67}); CHECK((chord(48) == std::vector<int>{12, 16, 19})); CHECK(w->findChild<QLabel*>("chordText")->text() == "C2: C3 E3 G3"); teach({50, 50, 53}); CHECK((chord(50) == std::vector<int>{0, 3}) && chord(48).size() == 3); r.act("undo"); CHECK(chord(50) == std::vector<int>{0} && chord(48).size() == 3); w->findChild<QPushButton*>("chordClear")->click(); wait(); CHECK(chord(48) == std::vector<int>{0});
+  teach({48, 60, 64, 67}); CHECK((chord(48) == std::vector<int>{12, 16, 19})); CHECK(until([&] { return w->findChild<QLabel*>("chordText")->text() == "C2: C3 E3 G3"; })); teach({50, 50, 53}); CHECK((chord(50) == std::vector<int>{0, 3}) && chord(48).size() == 3); r.act("undo"); CHECK(chord(50) == std::vector<int>{0} && chord(48).size() == 3); w->findChild<QPushButton*>("chordClear")->click(); wait(); CHECK(chord(48) == std::vector<int>{0});
   r.s.setParam(id, 100, 0, 0); teach({60, 60, 63, 67}); CHECK(r.s.engine.processor(id, 100)->getParam(5) == 3 && r.s.engine.processor(id, 100)->getParam(7) == -37); w->close(); wait();
   // a sound for one strip
   auto* lib = r.w.findChild<LibraryView*>(); CHECK(lib); if (!lib) return; r.act("instrumentStrip"); r.s.selectStrip(id); r.s.edit("keys", [&] { st().keyLow = 40; st().gain = 0.5f; }); const size_t n = r.s.node().strips.size(); auto* leaf = lib->tree->topLevelItem(1)->child(0); CHECK(lib->loadStrip(leaf)); wait(); CHECK(r.s.node().strips.size() == n && st().keyLow == 40 && st().gain == 0.5f && q(st().name).size() && st().midiFx.empty() && !st().instrument.id.empty());
@@ -135,6 +136,31 @@ static void round4() {
 #else
   std::puts("  without PDF");
 #endif
+}
+namespace { struct Shaky : sonora::IAudioDriver {   // an audio device that a test can pull out
+  static inline bool there = true, runs = false; static inline uint32_t drops = 0; std::string name() const override { return "null"; } std::vector<sonora::AudioDeviceInfo> listDevices() override { return {}; }
+  bool open(const sonora::AudioDeviceConfig&, sonora::AudioCallback*) override { return there; } bool start() override { drops = 0; return runs = true; } void stop() override { runs = false; } void close() override {} bool isRunning() const override { return runs; }
+  int sampleRate() const override { return 48000; } int bufferSize() const override { return 128; } int inputChannels() const override { return 0; } int outputChannels() const override { return 2; } uint32_t xrunCount() const override { return drops; } std::string lastError() const override { return "pulled out"; } }; }
+static void round5() {
+  sonora::DriverRegistry::Entry* e = nullptr; for (auto& x : sonora::DriverRegistry::audio()) if (x.name == "null") e = &x; CHECK(e); if (!e) return; const auto real = e->factory; e->factory = +[]() -> std::unique_ptr<sonora::IAudioDriver> { return std::make_unique<Shaky>(); };
+  { Rig r("Bare Stage", true); auto* a = r.w.findChild<QLabel*>("alert"); CHECK(a && !a->isVisible()); if (!a) return;
+    // dropouts show for a while
+    auto shown = [&] { for (auto* l : r.w.findChildren<QLabel*>()) if (l->text() == "Dropouts: 3" && l->property("role") == "warn") return true; return false; }; CHECK(!shown()); Shaky::drops = 3; CHECK(until(shown));
+    // a device that goes and comes back, seen in full screen too
+    r.act("modeFull"); CHECK(staysAwake() && r.s.onStage); Shaky::there = Shaky::runs = false; CHECK(until([&] { return a->isVisible() && a->text().contains("pulled out"); })); wait(1300); CHECK(a->isVisible() && !Shaky::runs); Shaky::there = true; CHECK(until([&] { return Shaky::runs && !a->isVisible(); }, 5000)); CHECK(r.s.audioProblem().isEmpty());
+    QSettings().setValue("view/awake", false); r.act("modePerform"); CHECK(!staysAwake()); QSettings().remove("view/awake"); r.act("modeFull"); CHECK(staysAwake()); r.act("modeEdit"); CHECK(!staysAwake() && !r.s.onStage);
+    // a recording that cannot be made says so
+    QTemporaryDir d; QFile f(d.filePath("file")); CHECK(f.open(QIODevice::WriteOnly)); f.close(); r.s.engine.settings().recordDir = (f.fileName() + "/in").toStdString(); r.act("record"); CHECK(until([&] { return a->isVisible() && a->text().startsWith("Nothing is being recorded"); })); CHECK(!r.w.action("record")->isChecked()); }
+  e->factory = real;
+  // one instrument in two patches
+  Rig r("Bare Stage"); r.act("instrumentStrip"); const auto first = r.s.node().uid; const auto own = r.s.strip()->uid; r.act("copy"); r.act("newPatch"); r.act("pasteAlias"); auto* al = r.s.strip(); CHECK(al && al->aliasOf == own && al->instrument.id.empty() && r.s.node().uid != first); if (!al) return; const auto aid = al->uid;
+  CHECK(until([&] { return r.s.engine.processor(aid, -1) && r.s.engine.processor(aid, -1) == r.s.engine.processor(own, -1); })); r.act("copy"); r.act("pasteAlias"); const auto bid = r.s.strip()->uid; CHECK(r.s.strip()->aliasOf == own);
+  r.s.selectNode(first); wait(); r.w.patches->remove(); wait(); auto *x = findStrip(r.s.root(), aid), *y = findStrip(r.s.root(), bid); CHECK(!findStrip(r.s.root(), own) && x && y && x->aliasOf.empty() && !x->instrument.id.empty() && y->aliasOf == aid); CHECK(until([&] { return r.s.engine.processor(bid, -1) != nullptr; }));
+  r.act("undo"); CHECK(findStrip(r.s.root(), aid)->aliasOf == own); r.s.selectNode(first); r.s.selectStrip(own); r.act("cut"); CHECK(findStrip(r.s.root(), aid)->aliasOf.empty() && findStrip(r.s.root(), bid)->aliasOf == aid); r.act("pasteAlias"); CHECK(r.s.strip() && r.s.strip()->aliasOf.empty() && !r.s.strip()->instrument.id.empty());
+  // loops in files
+  r.s.edit("loop", [&] { Slot l; l.id = "osg.loopback"; l.name = "Loopback"; findStrip(r.s.root(), aid)->audioFx = {l}; }); wait(); auto* w = r.w.openPlugin(q(aid), 0); CHECK(w && w->findChild<QPushButton*>("loopImport") && until([&] { return !w->findChild<QPushButton*>("loopExport")->isEnabled(); })); if (w) { dynamic_cast<LoopbackApi&>(*r.s.engine.processor(aid, 0)).setAudio(std::vector<float>(9600, .5f)); CHECK(until([&] { return w->findChild<QPushButton*>("loopExport")->isEnabled(); })); w->close(); wait(); }
+  // straight to the stage
+  QTemporaryDir d; QString err; CHECK(r.s.save(d.filePath("Last.concert"), &err)); r.w.startUp(1); wait(); CHECK(!r.s.onStage); r.w.startUp(3); wait(); CHECK(r.s.onStage && r.s.title() == "Last"); r.act("modeEdit");
 }
 static void stage() {
   Rig r("Keyboard Rig", true); auto* st = r.w.stage; r.act("modePerform"); CHECK(!r.w.patches->isVisible() && st->isVisible()); const auto kid = r.ctl(ControlType::Keyboard)->uid; const QRectF k = st->screenRect(q(kid)); const QPointF p(k.center().x(), k.bottom() - 8);
@@ -168,7 +194,7 @@ static void windows() {
   std::map<QString, QString> used; for (auto* a : r.w.shortcuts->actions()) for (auto& k : a->shortcuts()) { auto& o = used[k.toString()]; if (!o.isEmpty()) { ++fails; std::printf("same key: %s %s\n", qPrintable(o), qPrintable(a->objectName())); } o = a->objectName(); } auto* np = r.w.action("newPatch"); CHECK(r.w.shortcuts->assign(np, QKeySequence("Ctrl+J")) && np->shortcut() == QKeySequence("Ctrl+J"));
 }
 int main(int argc, char** argv) {
-  static const std::vector<std::pair<const char*, void (*)()>> groups{{"patches", patchList}, {"round1", round1}, {"round2", round2}, {"round3", round3}, {"round4", round4}, {"stage", stage}, {"layout", layoutMode}, {"strips", strips}, {"inspectors", inspectors}, {"files", files}, {"windows", windows}};
+  static const std::vector<std::pair<const char*, void (*)()>> groups{{"patches", patchList}, {"round1", round1}, {"round2", round2}, {"round3", round3}, {"round4", round4}, {"round5", round5}, {"stage", stage}, {"layout", layoutMode}, {"strips", strips}, {"inspectors", inspectors}, {"files", files}, {"windows", windows}};
   qputenv("QT_QPA_PLATFORM", "offscreen"); QTemporaryDir home; for (auto [k, v] : {std::pair{"XDG_CONFIG_HOME", "/c"}, {"XDG_DATA_HOME", "/d"}}) { QDir().mkpath(home.path() + v); qputenv(k, (home.path() + v).toUtf8()); }
   QApplication app(argc, argv); app.setOrganizationName("OpenStage"); app.setApplicationName("OpenStage"); QSettings::setDefaultFormat(QSettings::IniFormat); app.setQuitOnLastWindowClosed(false);
   if (argc < 2) { std::vector<std::unique_ptr<QProcess>> ps; for (auto& g : groups) { ps.push_back(std::make_unique<QProcess>()); ps.back()->setProcessChannelMode(QProcess::ForwardedChannels); ps.back()->start(app.applicationFilePath(), {g.first}); }

@@ -174,6 +174,8 @@ std::unique_ptr<ConcertDoc> cloneDoc(const ConcertDoc&);    // undo snapshots
 std::vector<Node*> pathTo(Node& root, const std::string& uid);   // root..node, empty when absent
 std::vector<Node*> patches(Node& root, bool withSkipped = false);  // in list order
 Strip* findStrip(Node& root, const std::string& uid);
+// Before the strips or nodes with these ids are removed: the first strip outside that shares an instrument of theirs takes it over.
+void keepShared(Node& root, const std::vector<std::string>& going);
 // Mappings of a control seen from a patch: the deepest level that has an entry wins. level = where it came from.
 const std::vector<Mapping>* effectiveMappings(const std::vector<Node*>& path, const std::string& control, Node** level = nullptr);
 const Layout& effectiveLayout(const std::vector<Node*>& path);

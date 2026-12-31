@@ -72,6 +72,8 @@ class Session : public QObject {
   void captureStates();                               // hosted plug-ins -> document
   // ---- device ----
   bool openAudio(QString* error);
+  QString audioProblem() const { return audioProblem_; }   // empty = sound works; the session keeps trying to open the device
+  bool onStage = false;                               // nothing is saved by itself meanwhile
   void openMidi();
   QStringList midiInputs() const, midiOutputs() const;
   void loadSettings(); void storeSettings();
@@ -108,7 +110,8 @@ class Session : public QObject {
   QTimer tick_, auto_, ports_;
   std::unique_ptr<sonora::IMidiDriver> midi_;
   QStringList inputs_, outputs_;
-  bool autosaved_ = false;
+  bool autosaved_ = false, audioWanted_ = false; QString audioProblem_; qint64 audioRetry_ = 0;
+  void watchAudio();
 };
 
 QString actionName(Action);

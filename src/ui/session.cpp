@@ -33,9 +33,9 @@ Session::Session(QObject* parent) : QObject(parent) {
   };
   engine.onUiAction = [this](Action a, float v) { emit uiAction(int(a), v); };
   engine.midiOut = [this](const std::string& port, const uint8_t* d, size_t n) { if (midi_) midi_->send("out:" + port, d, n, 0); };
-  connect(&tick_, &QTimer::timeout, this, [this] { engine.poll(); emit tick(); });
+  connect(&tick_, &QTimer::timeout, this, [this] { engine.poll(); watchAudio(); emit tick(); });
   tick_.start(33);
-  connect(&auto_, &QTimer::timeout, this, &Session::autosave);
+  connect(&auto_, &QTimer::timeout, this, [this] { if (!onStage) autosave(); });
   auto_.start(60000);
   adopt(newConcert(), true);
 }
@@ -289,10 +289,17 @@ bool Session::openAudio(QString* error) {
   c.inputId = s.value("audio/input").toString().toStdString(); c.outputId = s.value("audio/output").toString().toStdString();
   c.sampleRate = s.value("audio/rate", 48000).toInt(); c.bufferSize = s.value("audio/buffer", 128).toInt();
   c.inChannels = s.value("audio/inputs", 2).toInt(); c.outChannels = s.value("audio/outputs", 2).toInt();
-  std::string err;
+  std::string err; audioWanted_ = true;
   const bool ok = engine.openAudio(headless() ? "null" : "rtaudio", c, &err);
   if (!ok && error) *error = err.empty() ? tr("The audio device could not be opened.") : q(err);
+  audioProblem_ = ok ? QString() : err.empty() ? tr("The audio device could not be opened.") : q(err); audioRetry_ = now() + 3000;
   return ok;
+}
+void Session::watchAudio() {
+  if (!audioWanted_) return;
+  if (auto* d = engine.driver(); d && d->isRunning()) return;
+  if (audioProblem_.isEmpty()) { auto* d = engine.driver(); const auto e = d ? d->lastError() : std::string(); audioProblem_ = e.empty() ? tr("The audio device is gone.") : q(e); audioRetry_ = now() + 1000; }
+  else if (now() >= audioRetry_) openAudio(nullptr);
 }
 void Session::openMidi() {
   if (headless()) return;
@@ -311,6 +318,7 @@ void Session::openMidi() {
       if (p.isOutput) { out << name; midi_->openOutput(p.id); }
     }
     for (auto& gone : inputs_) if (!in.contains(gone)) midi_->closePort("in:" + gone.toStdString());
+    for (auto& gone : outputs_) if (!out.contains(gone)) midi_->closePort("out:" + gone.toStdString());   // opened afresh when it is back
     inputs_ = in; outputs_ = out;
   };
   refresh();

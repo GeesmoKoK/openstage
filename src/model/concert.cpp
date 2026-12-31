@@ -1,4 +1,5 @@
 #include "concert.h"
+#include <map>
 #include <algorithm>
 #include <cstdio>
 #include <functional>
@@ -142,6 +143,17 @@ std::unique_ptr<ConcertDoc> newConcert() {
   Strip& s = strip(*p, StripType::Instrument, "Piano"); s.color = 1; s.instrument.id = "sonora.piano"; s.instrument.name = "Piano";
   set->children.push_back(std::move(p)); r.children.push_back(std::move(set));
   return d;
+}
+
+void keepShared(Node& root, const std::vector<std::string>& going) {
+  auto listed = [&](const std::string& id) { return std::find(going.begin(), going.end(), id) != going.end(); };
+  std::map<std::string, const Strip*> lost; std::map<std::string, std::string> heir; std::vector<Strip*> stay;
+  std::function<void(Node&, bool)> walk = [&](Node& n, bool out) { out |= listed(n.uid); for (auto& s : n.strips) if (out || listed(s->uid)) lost[s->uid] = s.get(); else stay.push_back(s.get()); for (auto& c : n.children) walk(*c, out); };
+  walk(root, false);
+  for (auto* s : stay) if (auto o = lost.find(s->aliasOf); !s->aliasOf.empty() && o != lost.end()) {
+    auto [h, first] = heir.try_emplace(s->aliasOf, s->uid);
+    if (first) { s->instrument = o->second->instrument; s->aliasOf.clear(); } else s->aliasOf = h->second;
+  }
 }
 
 }  // namespace osg

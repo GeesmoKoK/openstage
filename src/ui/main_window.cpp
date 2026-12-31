@@ -31,6 +31,7 @@
 #include "strips.h"
 #include "windows.h"
 #include "workspace.h"
+#include "awake.h"
 #ifdef Q_OS_LINUX
 #include <unistd.h>
 #endif
@@ -48,7 +49,7 @@ MainWindow::MainWindow(Session& s, QWidget* parent) : QMainWindow(parent), s_(s)
   left_ = new QStackedWidget; left_->addWidget(patches); left_->addWidget(layoutInspector); bottom_ = new QStackedWidget; bottom_->addWidget(inspector); bottom_->addWidget(palette);
   down_ = new QSplitter(Qt::Vertical); down_->addWidget(middle_); down_->addWidget(bottom_); down_->setStretchFactor(0, 1); down_->setSizes({520, 290}); down_->setChildrenCollapsible(false);
   across_ = new QSplitter; across_->addWidget(left_); across_->addWidget(down_); across_->addWidget(strips); across_->setStretchFactor(1, 1); across_->setSizes({250, 900, 300}); across_->setChildrenCollapsible(false);
-  auto* c = new QWidget; auto* v = new QVBoxLayout(c); v->setContentsMargins(0, 0, 0, 0); v->setSpacing(0); bar_ = makeBar(); v->addWidget(bar_); v->addWidget(across_, 1); help_ = new QLabel; help_->setObjectName("help"); help_->setFixedHeight(24); v->addWidget(help_); setCentralWidget(c);
+  auto* c = new QWidget; auto* v = new QVBoxLayout(c); v->setContentsMargins(0, 0, 0, 0); v->setSpacing(0); bar_ = makeBar(); v->addWidget(bar_); alert_ = new QLabel; alert_->setObjectName("alert"); alert_->setTextFormat(Qt::PlainText); alert_->setWordWrap(true); alert_->setProperty("role", "warn"); alert_->setMargin(8); alert_->setAccessibleName(tr("Warning")); alert_->hide(); v->addWidget(alert_); v->addWidget(across_, 1); help_ = new QLabel; help_->setObjectName("help"); help_->setFixedHeight(24); v->addWidget(help_); setCentralWidget(c);
   palette->addTools({action("alignLeft"), action("alignCentre"), action("alignRight"), action("alignTop"), action("alignMiddle"), action("alignBottom"), action("spreadAcross"), action("spreadDown"), nullptr, action("group"), action("ungroup"), action("lift"), action("stamp"), nullptr, action("learn"), action("duplicate"), action("delete")});
   connect(palette->zoom, &QComboBox::activated, this, [this] { const double z = palette->zoom->currentData().toDouble(); scroll_->setWidgetResizable(z == 0); if (z > 0) stage->resize(QSize(int(s_.layout().width * z) + 16, int(s_.layout().height * z) + 16)); });
   connect(strips, &StripsView::openWindow, this, [this](const QString& st, int i) { QTimer::singleShot(0, this, [=, this] { openPlugin(st, i); }); }); connect(layoutInspector, &LayoutInspector::learnClicked, this, [this] { action("learn")->trigger(); });
@@ -80,6 +81,7 @@ void MainWindow::makeActions() {
   add("copy", tr("&Copy"), "Ctrl+C", [=, this] { if (onLayout()) { stage->setProperty("clip", s_.controls()); } else if (onStrip()) strips->copySelected(); else patches->copy(); clipStrip_ = onStrip(); });
   add("cut", tr("C&ut"), "Ctrl+X", [=, this] { if (onLayout()) return; action("copy")->trigger(); action("delete")->trigger(); });
   add("paste", tr("&Paste"), "Ctrl+V", [=, this] { if (onLayout()) { const auto keep = s_.controls(); s_.selectControls(stage->property("clip").toStringList()); if (!s_.controls().isEmpty()) layout::duplicate(s_); else s_.selectControls(keep); } else if (clipStrip_) strips->paste(); else patches->paste(); });
+  add("pasteAlias", tr("Paste as a&lias"), "Shift+Ctrl+V", [=, this] { if (!onLayout() && clipStrip_) strips->paste(true); }, "", tr("Pastes a strip that plays the instrument of the copied one, which is loaded only once."));
   add("duplicate", tr("&Duplicate"), "Ctrl+D", [=, this] { if (onLayout()) layout::duplicate(s_); else if (onStrip()) strips->duplicateSelected(); else patches->duplicate(); }, "copy"); add("delete", tr("De&lete"), "Del", [=, this] { if (onLayout()) layout::remove(s_); else if (onStrip()) strips->removeSelected(); else if (s_.focus() == Session::OnNode) patches->remove(); }, "trash");
   add("selectAll", tr("Select &all"), "Ctrl+A", [=, this] { if (onLayout()) { QStringList l; for (auto& c : s_.layout().controls) l << q(c.uid); s_.selectControls(l); } else patches->tree->selectAll(); }); add("rename", tr("Re&name"), "Shift+Return", [this] { patches->rename(); }); add("find", tr("&Find a patch"), "Ctrl+F", [this] { patches->find->setFocus(); patches->find->selectAll(); });
   group = tr("Concert");
@@ -105,7 +107,7 @@ void MainWindow::makeActions() {
   add("pluginWindow", tr("Show or hide the plug-in &window"), "V", [this] { bool any = false; for (auto& w : plugins_) if (w && w->isVisible()) { any = true; w->close(); } if (any) return; if (auto* st = s_.strip()) { if (!st->instrument.id.empty()) openPlugin(q(st->uid), -1); else if (!st->audioFx.empty()) openPlugin(q(st->uid), 0); } });
   group = tr("Perform");
   add("nextPatch", tr("&Next patch"), "Ctrl+Down", [this] { patches->step(1); }); add("prevPatch", tr("&Previous patch"), "Ctrl+Up", [this] { patches->step(-1); }); add("nextSet", tr("Next s&et"), "Ctrl+Right", [this] { patches->stepSet(1); }); add("prevSet", tr("Previous se&t"), "Ctrl+Left", [this] { patches->stepSet(-1); });
-  check("play", tr("P&lay or stop"), "Space", false, [this] { s_.engine.perform(Action::PlayStop); }, "play", tr("Starts and stops the transport, playbacks and synced effects.")); check("record", tr("&Record"), "Meta+R", false, [this] { s_.engine.perform(Action::Record); }, "record", tr("Records what goes to the outputs into a file.")); check("metronome", tr("&Metronome"), "Meta+K", false, [this] { s_.engine.perform(Action::Metronome); }, "metro", tr("Clicks at the concert's tempo."));
+  check("play", tr("P&lay or stop"), "Space", false, [this] { s_.engine.perform(Action::PlayStop); }, "play", tr("Starts and stops the transport, playbacks and synced effects.")); check("record", tr("&Record"), "Meta+R", false, [this] { recordError_.clear(); s_.engine.perform(Action::Record); }, "record", tr("Records what goes to the outputs into a file.")); check("metronome", tr("&Metronome"), "Meta+K", false, [this] { s_.engine.perform(Action::Metronome); }, "metro", tr("Clicks at the concert's tempo."));
   add("tap", tr("&Tap tempo"), "Meta+T", [this] { s_.engine.perform(Action::TapTempo); }, "tap", tr("Press in time to set the tempo.")); check("masterMute", tr("Master m&ute"), "Meta+M", false, [this] { s_.engine.perform(Action::MasterMute); }, "mute", tr("Silences everything without stopping it.")); add("panic", tr("Pani&c"), "Meta+P", [this] { s_.engine.perform(Action::Panic); }, "panic", tr("Ends every sounding note at once."));
   group = tr("Help"); add("about", tr("&About OpenStage"), "", [this] { showAbout(this); });
   connect(&s_, &Session::selectionChanged, this, [this] { if (action("learn")->isChecked()) learn(true); });
@@ -114,7 +116,7 @@ void MainWindow::makeMenus() {
   auto menu = [this](const QString& t, std::initializer_list<const char*> ids) { auto* m = menuBar()->addMenu(t); for (auto* i : ids) *i ? m->addAction(action(i)) : (void)m->addSeparator(); return m; };
   auto* f = menu(tr("&File"), {"new", "open"}); auto* r = f->addMenu(tr("Open &recent")); connect(r, &QMenu::aboutToShow, this, [this, r] { r->clear(); for (auto& p : s_.recent()) r->addAction(QFileInfo(p).completeBaseName(), this, [this, p] { guard([this, p] { openConcert(p); }); })->setToolTip(p); if (r->isEmpty()) r->addAction(tr("Nothing yet"))->setEnabled(false); });
   for (auto* i : {"", "save", "saveAs", "revert", "", "importPatch", "exportPatch", "importLayout", "exportLayout", "", "settings", "shortcutsWindow", "", "quit"}) if (*i) f->addAction(action(i)); else f->addSeparator();
-  auto* e = menu(tr("&Edit"), {"undo", "redo", "", "cut", "copy", "paste", "duplicate", "delete", "selectAll", "", "rename", "find"}); connect(e, &QMenu::aboutToShow, this, [this] { const auto u = s_.undoName(), d = s_.redoName(); action("undo")->setText(u.isEmpty() ? tr("&Undo") : tr("&Undo: %1").arg(u)); action("redo")->setText(d.isEmpty() ? tr("&Redo") : tr("&Redo: %1").arg(d)); });
+  auto* e = menu(tr("&Edit"), {"undo", "redo", "", "cut", "copy", "paste", "pasteAlias", "duplicate", "delete", "selectAll", "", "rename", "find"}); connect(e, &QMenu::aboutToShow, this, [this] { const auto u = s_.undoName(), d = s_.redoName(); action("undo")->setText(u.isEmpty() ? tr("&Undo") : tr("&Undo: %1").arg(u)); action("redo")->setText(d.isEmpty() ? tr("&Redo") : tr("&Redo: %1").arg(d)); });
   menu(tr("&Concert"), {"newPatch", "newSet", "setFromSelection", "combine", "moveAgain", "skip", "numberPatches", "", "audioStrip", "instrumentStrip", "addStrips", "sounds", "", "saveValues", "compare"}); menu(tr("&Layout"), {"group", "ungroup", "keepGroup", "", "alignLeft", "alignCentre", "alignRight", "alignTop", "alignMiddle", "alignBottom", "spreadAcross", "spreadDown", "", "lift", "stamp", "", "learn"});
   menu(tr("&View"), {"modeLayout", "modeEdit", "modePerform", "modeFull", "", "showInspector", "showStrips", "showStage", "signalFlow", "longFaders", "", "showWorkspace", "showMappings", "", "musicalTyping", "pluginWindow", "midiMonitor", "tuner"}); menu(tr("&Perform"), {"prevPatch", "nextPatch", "prevSet", "nextSet", "", "play", "record", "metronome", "tap", "", "masterMute", "panic"}); menu(tr("&Help"), {"about"});
 }
@@ -138,6 +140,12 @@ void MainWindow::refreshBar() {
     QFile f("/proc/self/statm"); if (f.open(QIODevice::ReadOnly)) mb = f.readAll().split(' ').value(1).toDouble() * double(sysconf(_SC_PAGESIZE)) / 1048576;
 #endif
     load_->setText(mb > 0 ? tr("CPU %1 %  %2 MB").arg(std::lround(e.cpu() * 100)).arg(std::lround(mb)) : tr("CPU %1 %").arg(std::lround(e.cpu() * 100))); }
+  const uint32_t x = e.driver() ? e.driver()->xrunCount() : 0; if (x > dropouts_) dropoutAt_ = s_.now(); dropouts_ = x;
+  const bool drops = x && s_.now() - dropoutAt_ < 10000; if (drops) load_->setText(tr("Dropouts: %1").arg(x));
+  if (const QString role = drops ? "warn" : "dim"; load_->property("role") != role) { load_->setProperty("role", role); load_->style()->unpolish(load_); load_->style()->polish(load_); load_->setToolTip(x ? tr("The sound broke up %1 times since the audio device was opened. A larger buffer helps.").arg(x) : QString()); }
+  if (const auto r = e.lastError(); r != recordError_) { recordError_ = r; if (!r.empty() && !e.recording()) recordErrorAt_ = s_.now(); }
+  const QString why = !s_.audioProblem().isEmpty() ? tr("No sound: %1. OpenStage keeps trying to open the device.").arg(s_.audioProblem()) : s_.now() - recordErrorAt_ < 8000 ? tr("Nothing is being recorded: %1").arg(q(recordError_)) : QString();
+  if (why != alert_->text()) alert_->setText(why); alert_->setVisible(!why.isEmpty());
   const bool lit = s_.now() - s_.lastMidi < 150; if (lamp_->property("lit").toBool() != lit || !lamp_->property("lit").isValid()) { lamp_->setProperty("lit", lit); lamp_->setStyleSheet("#lamp{background:" + (lit ? on : raised).name() + ";}"); }
   if (!tempo_->hasFocus() && std::abs(tempo_->value() - e.tempo()) > .05) { const QSignalBlocker b(tempo_); tempo_->setValue(e.tempo()); }
   auto set = [&](const char* id, bool v) { auto* a = action(id); if (a->isChecked() != v) a->setChecked(v); }; set("play", e.playing()); set("record", e.recording()); set("metronome", e.metronomeOn()); set("masterMute", e.masterMute()); set("tuner", tuner_ && tuner_->isVisible());
@@ -153,6 +161,7 @@ void MainWindow::setMode(Mode m) {
   if (mode_ != FullMode && m == FullMode) before_ = mode_;
   if (m == FullMode && mode_ != FullMode) maximized_ = isMaximized();
   if (m != LayoutMode && mode_ == LayoutMode && action("learn")->isChecked()) learn(false);
+  if (m >= PerformMode && mode_ < PerformMode) s_.autosave(); s_.onStage = m >= PerformMode;
   const bool wasFull = mode_ == FullMode; mode_ = m; int k = 0; for (auto* id : {"modeLayout", "modeEdit", "modePerform", "modeFull"}) action(id)->setChecked(k++ == int(m));
   stage->setMode(m == LayoutMode ? Workspace::LayoutMode : m == EditMode ? Workspace::EditMode : Workspace::PerformMode); arrange();
   if (m == FullMode) { showFullScreen(); if (QSettings().value("view/hidePointer").toBool()) stage->setCursor(Qt::BlankCursor); } else if (wasFull) { stage->unsetCursor(); maximized_ ? showMaximized() : showNormal(); }
@@ -161,6 +170,7 @@ void MainWindow::setMode(Mode m) {
 void MainWindow::arrange() {
   const bool edit = mode_ == EditMode, lay = mode_ == LayoutMode, work = edit || lay, ins = action("showInspector")->isChecked(), st = action("showStage")->isChecked() || !work;
   left_->setCurrentIndex(lay); bottom_->setCurrentIndex(lay); left_->setVisible(edit || (lay && ins)); bottom_->setVisible(lay || (edit && (ins || !st))); strips->setVisible(edit && action("showStrips")->isChecked()); middle_->setVisible(st); tabs_->setVisible(edit); scroll_->setVisible(!edit || !tabs_->currentIndex()); table_->setVisible(edit && tabs_->currentIndex()); if (!lay && !scroll_->widgetResizable()) { palette->zoom->setCurrentIndex(0); scroll_->setWidgetResizable(true); }
+  keepAwake(mode_ >= PerformMode && QSettings().value("view/awake", true).toBool());
   bar_->setVisible(mode_ != FullMode); menuBar()->setVisible(mode_ != FullMode); help_->setVisible(mode_ != FullMode && QSettings().value("view/help", true).toBool());
 }
 void MainWindow::endTyping() { for (int n : std::as_const(typed_)) s_.engine.midi({typeTo_, 0x80, uint8_t(n), 0}); if (!typed_.isEmpty() || !typeTo_.empty()) s_.engine.midi({typeTo_, 0xb0, 64, 0}); typed_.clear(); typeTo_.clear(); }
@@ -224,6 +234,10 @@ void MainWindow::showTuner(bool on) { if (!tuner_) tuner_ = new TunerWindow(s_, 
 void MainWindow::tell(const QString& t, const QString& text) { auto* m = new QMessageBox(QMessageBox::Warning, t, text, QMessageBox::Ok, this); m->setAttribute(Qt::WA_DeleteOnClose); m->open(); }
 
 // ---------------------------------------------------------------- files
+void MainWindow::startUp(int choice) {
+  if (choice == 0) return newDialog();
+  if (choice != 2 && !s_.recent().isEmpty() && openConcert(s_.recent().first()) && choice == 3) setMode(FullMode);
+}
 bool MainWindow::openConcert(const QString& p) {
   QString e; if (!s_.open(p, &e)) { tell(tr("Open concert"), tr("%1 could not be opened.\n%2").arg(QFileInfo(p).fileName(), e)); return false; }
   if (const auto n = s_.doc().warnings.size()) help_->setText(tr("%1 things could not be brought over. See the last tab of the concert's inspector.").arg(n)); return true;

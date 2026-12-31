@@ -2,6 +2,10 @@
 // a new layer copies each chunk it touches to the other buffer, so undo and redo only flip which copy is heard.
 #include "../../engine/dsp/src/base.h"
 #include "group.h"
+#include "audio_file.h"
+#include <QFile>
+#include <QTemporaryDir>
+#include <thread>
 #include "processors.h"
 
 namespace osg {
@@ -10,7 +14,7 @@ using namespace sonora;
 
 class Loopback : public dsp::Base, public LoopbackApi, private GroupMember {
  public:
-  enum { REC, PLAY, MODE, REV, UNDO, CLEAR, BARS, SYNC, FADETIME, SPEED, LEVEL, MONITOR, FEEDBACK, FROM, GROUP, FADE };
+  enum { REC, PLAY, MODE, REV, UNDO, CLEAR, BARS, SYNC, FADETIME, SPEED, LEVEL, MONITOR, FEEDBACK, FROM, GROUP, FADE, ONSELECT, ONCLOCK };
   static constexpr int kMaxSec = 180, kC = 1024, kXf = 256;
   Loopback() {
     add("Record", "", 0, 1, 0, true, 2); add("Play", "", 0, 1, 0, true, 2);
@@ -24,6 +28,7 @@ class Loopback : public dsp::Base, public LoopbackApi, private GroupMember {
     add("Play From", "", 0, 1, 0, true, 2);                          // start, where it stopped
     add("Group", "", 0, 26, 0, true, 27);                            // shared with the playbacks
     add("Fade", "", 0, 1, 0, true, 2);                               // down to silence in the time of Fade Out, then stop; off again brings it back
+    for (const char* n : {"On Select", "On Clock Start"}) add(n, "", 0, 4, 0, true, 5);   // nothing, clear, play, record, clear and record
   }
   ~Loopback() override { leave(); }
   void onPrepare() override {
@@ -45,12 +50,33 @@ class Loopback : public dsp::Base, public LoopbackApi, private GroupMember {
   double length() const override { return (double)len_ / sr_; }
   std::vector<float> peaks() const override { std::vector<float> o((size_t)((len_ + kC - 1) / kC)); for (size_t i = 0; i < o.size(); ++i) o[i] = seen_[i].load(std::memory_order_relaxed); return o; }
 
+  double rate() const override { return sr_; }
+  std::vector<float> audio() const override {
+    if (st_ == Recording || st_ == Overdubbing) return {};
+    std::vector<float> o((size_t)len_ * 2); for (size_t k = 0; k < o.size() / 2; ++k) { const float* s = buf_[which_[k / kC]].get() + k * 2; o[k * 2] = s[0]; o[k * 2 + 1] = s[1]; } return o;
+  }
+  void setAudio(const std::vector<float>& x) override {
+    if (!buf_[0]) return;
+    while (busy_.exchange(true, std::memory_order_acquire)) std::this_thread::sleep_for(std::chrono::microseconds(200));   // process() steps aside meanwhile
+    const int64_t n = std::min<int64_t>((int64_t)x.size() / 2, maxLen());
+    std::copy(x.begin(), x.begin() + n * 2, buf_[0].get()); std::fill(which_.begin(), which_.end(), 0); std::fill(dirty_.begin(), dirty_.end(), 0);
+    for (size_t c = 0; c < (size_t)((n + kC - 1) / kC); ++c) { float m = 0; for (size_t k = c * kC * 2; k < std::min((c + 1) * kC * 2, (size_t)n * 2); ++k) m = std::max(m, std::fabs(x[k])); peak_[0][c] = m; seen_[c].store(m, std::memory_order_relaxed); }
+    len_ = n; st_ = n ? Stopped : Empty; pos_ = 0; shownPos_ = 0; pend_ = tail_ = flipXf_ = 0; gain_ = wet_ = 0; stopping_ = slow_ = false; rec_ = play_ = 0; flip_ = clear_ = false; quiet(REC); quiet(PLAY); quiet(UNDO);
+    busy_.store(false, std::memory_order_release);
+  }
+
   void process(AudioBuf& a, const AudioBuf*, const MidiBuf&, MidiBuf&, const TransportInfo& t) override {
     dsp::DenormGuard dg;
     const int N = a.nframes; if (a.nch < 1 || !buf_[0] || !buf_[1]) return;
+    const bool back = t.samplePos != lastSample_; lastSample_ = t.samplePos + N;   // after a patch change
+    if (busy_.exchange(true, std::memory_order_acquire)) { if (!pb(MONITOR)) for (int c = 0; c < std::min(a.nch, 2); ++c) std::fill(a.ch[c], a.ch[c] + N, 0.f); return; }
+    struct Done { std::atomic<bool>& b; ~Done() { b.store(false, std::memory_order_release); } } done{busy_};
+    const int act = back ? pi(ONSELECT) : t.playing && !ran_ ? pi(ONCLOCK) : 0; ran_ = t.playing;
+    if (act == 1 || act == 4) clear_ = true;
     if (clear_.exchange(false)) { st_ = Empty; len_ = 0; pos_ = 0; gain_ = 0; pend_ = 0; tail_ = 0; std::fill(which_.begin(), which_.end(), 0); std::fill(dirty_.begin(), dirty_.end(), 0); quiet(REC); quiet(PLAY); quiet(UNDO); }
-    if (t.samplePos != lastSample_) gRec_ = gPlay_ = 0;   // back after a patch change: what the group did meanwhile is past
-    lastSample_ = t.samplePos + N;
+    if (back) gRec_ = gPlay_ = 0;   // what the group did meanwhile is past
+    if (act == 2 && len_ > 0) { play_ = 1; Base::setParam(PLAY, 1); }
+    if (act >= 3) { rec_ = 1; Base::setParam(REC, 1); }
     if (int c = gRec_.exchange(0)) { rec_ = c; Base::setParam(REC, c == 1); }
     if (int c = gPlay_.exchange(0)) { play_ = c; Base::setParam(PLAY, c == 1); if (c == 2) Base::setParam(REC, 0); }
     if (int c = rec_.exchange(0)) pend_ = c == 1 ? pRec : (st_ == Armed ? 0 : pRecEnd), st_ = c == 1 && st_ == Empty ? Armed : c == 2 && st_ == Armed ? Empty : st_.load();
@@ -142,10 +168,24 @@ class Loopback : public dsp::Base, public LoopbackApi, private GroupMember {
   struct Free { void operator()(float* p) const { std::free(p); } };
   std::unique_ptr<float, Free> buf_[2]; std::vector<uint8_t> which_, dirty_; size_t nc_ = 0;
   std::vector<float> peak_[2]; std::vector<std::atomic<float>> seen_;   // highest level of each chunk: of both copies, and of the one that is heard
-  std::atomic<int> rec_{0}, play_{0}, gRec_{0}, gPlay_{0}; double lastSample_ = -1; std::atomic<bool> flip_{false}, clear_{false};
+  std::atomic<int> rec_{0}, play_{0}, gRec_{0}, gPlay_{0}; double lastSample_ = -1; bool ran_ = false; std::atomic<bool> flip_{false}, clear_{false}, busy_{false};
   std::atomic<State> st_{Empty}; std::atomic<int64_t> len_{0}; std::atomic<double> shownPos_{0};
   double pos_ = 0; int pend_ = 0, tail_ = 0, flipXf_ = 0; float gain_ = 0, wet_ = 0; bool stopping_ = false, slow_ = false;
 };
 }  // namespace
+bool saveLoop(const LoopbackApi& l, const std::string& file, int bits, std::string* error) {
+  const auto x = l.audio(); if (x.empty()) { if (error) *error = "There is no finished loop"; return false; }
+  WriterSpec w; w.sampleRate = (int)std::lround(l.rate()); w.bits = bits; w.floatPcm = bits == 32;
+  auto f = createAudioWriter(file, w, error); return f && f->write(x.data(), x.size() / 2) && f->close();
+}
+bool loadLoop(LoopbackApi& l, const std::string& file, std::string* error) {
+  { auto d = openAudioFile(file, error); if (!d) return false; if (d->sampleRate > 0 && d->frames > (int64_t)d->sampleRate * Loopback::kMaxSec) { if (error) *error = "A loop can last three minutes at most"; return false; } }
+  QTemporaryDir dir; const std::string at = dir.filePath("loop.wav").toStdString();   // at the rate of the engine
+  std::vector<std::vector<float>> c; int sr = 0;
+  if (!importAudioFile(file, at, (int)std::lround(l.rate()), 32, error) || !readWholeFile(at, c, sr, error)) return false;
+  if (c.empty() || c[0].empty()) { if (error) *error = "The file is empty"; return false; }
+  std::vector<float> x(c[0].size() * 2); for (size_t i = 0; i < c[0].size(); ++i) { x[i * 2] = c[0][i]; x[i * 2 + 1] = c.size() > 1 ? c[1][i] : c[0][i]; }
+  l.setAudio(x); return true;
+}
 std::unique_ptr<sonora::Processor> makeLoopback() { return std::make_unique<Loopback>(); }
 }  // namespace osg
