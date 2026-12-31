@@ -1102,7 +1102,16 @@ struct LiveEngine::Impl : AudioCallback {
   }
   void selectProgram(int program, int bank) {
     if (doc) for (bool exact : {true, false}) for (auto* n : patches(*doc->root))   // a patch with that very bank goes first
-      if (n->hasProgram && n->program == program && (bank < 0 || (exact ? n->hasBank : !n->hasBank)) && (bank < 0 || !exact || bankFits(n->bank, bank >> 7, bank & 127))) { select(n->uid); return; }
+      if (n->hasProgram && n->program == program && (bank < 0 || (exact ? n->hasBank : !n->hasBank)) && (bank < 0 || !exact || bankFits(n->bank, bank >> 7, bank & 127))) { if (n->uid == cur && set.reload) reload(); else select(n->uid); return; }
+  }
+  void reload() {
+    compareTo(true); compare = false; kept.clear(); keptMix.clear(); pend.clear(); if (!graph) return;
+    for (auto& e : graph->e) {
+      const Strip* s = doc && !e.tail ? findStrip(*doc->root, e.g->st->uid) : nullptr; if (!s) continue;
+      e.g->st->mute = s->mute; e.g->st->solo = s->solo; for (size_t k = 0; k < s->sends.size() && k < kSends; ++k) e.g->st->send[k] = s->sends[k].mute ? 0.f : s->sends[k].level;
+      for (auto& [k, i] : e.g->st->inst) if (i->id.rfind("vst3:", 0) == 0 && !i->state.empty()) i->p->loadState(i->state.data(), i->state.size());
+    }
+    for (auto& c : graph->controls) for (auto& m : c.maps) if (m.m.kind != Mapping::DoAction && m.m.hasSaved && (m.m.onPatch == OnPatch::Setting ? set.onPatch : m.m.onPatch) == OnPatch::Reset) setNorm(m, m.m.saved, false);
   }
   void compareTo(bool on) {   // on: the patch as saved; off: back to how it was played
     if (on == compare || !graph) return;

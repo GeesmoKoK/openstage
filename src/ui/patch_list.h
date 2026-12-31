@@ -29,6 +29,7 @@ class PatchList : public QWidget {
  public:
   explicit PatchList(Session&, QWidget* parent = nullptr);
   PatchTree* tree; QLineEdit* find;
+  void walkTo(const std::string& id);
   void rebuild(); QStringList selected() const; void fillMenu(QMenu&);
   void addPatch(); void addSet(); void setFromSelection(); void copy(); void paste(); void duplicate(); void remove(); void rename(); void setSkip(bool); void setColor(int); void clearProgram();
   void sortPrograms();                    // numbers follow the list order

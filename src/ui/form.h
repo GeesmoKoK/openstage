@@ -19,6 +19,8 @@ template <class T> class Form {
   using Get = std::function<T*()>;
   Form(Session& s, QFormLayout* l, QString key, Get get) : s_(&s), l_(l), key_(std::move(key)), get_(std::move(get)) {}
 
+  std::function<std::vector<T*>()> others;   // changed together with the one shown; set it before the fields
+
   QSpinBox* num(const QString& label, int T::*f, int lo, int hi, const QString& lowest = {}, const QString& suffix = {}) {
     auto* w = new QSpinBox; w->setRange(lo, hi); w->setSpecialValueText(lowest); w->setSuffix(suffix); w->setValue(now()->*f); w->setMaximumWidth(130);
     QObject::connect(w, &QSpinBox::valueChanged, w, set<int>(label, [f](T& t, int v) { t.*f = v; }, true)); return put(label, w);
@@ -58,7 +60,7 @@ template <class T> class Form {
     return w;
   }
   template <class V> std::function<void(V)> set(const QString& label, std::function<void(T&, V)> fn, bool continuous) {
-    return [s = s_, get = get_, label, fn, continuous, key = key_ + ":" + label](V v) { if (get()) s->edit(QObject::tr("Change %1").arg(label.toLower()), [&] { if (T* t = get()) fn(*t, v); }, continuous ? key : QString()); };
+    return [s = s_, get = get_, others = others, label, fn, continuous, key = key_ + ":" + label](V v) { if (get()) s->edit(QObject::tr("Change %1").arg(label.toLower()), [&] { if (T* t = get()) fn(*t, v); if (others) for (T* t : others()) fn(*t, v); }, continuous ? key : QString()); };
   }
   T* now() const { static T none{}; T* t = get_(); return t ? t : &none; }
  private:

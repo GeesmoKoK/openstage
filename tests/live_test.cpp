@@ -239,6 +239,11 @@ static void steps() {   // buttons that move a value, programs of external instr
   k = {}; k.kind = Mapping::DoAction; k.action = Action::Tempo; k.step = 1; r.e.setTempo(100); r.e.changed(); press(); r.e.poll(); CHECK(std::fabs(r.e.tempo() - 101) < 0.01, "tempo %f", r.e.tempo()); k.step = 0;
 }
 
+static void reloads() {   // the present patch's program change once more
+  Rig r; auto& p = Rig::node(*r.setA, Node::Patch, "p0"); p.hasProgram = true; p.program = 9; auto& s = Rig::strip(p, StripType::Instrument, "s"); s.gain = 0.5f; ScreenControl c; c.uid = "f"; c.type = ControlType::FaderV; r.root.layout.controls.push_back(c); Mapping m; m.strip = "s"; r.root.mappings["f"] = {m}; r.d->programChannel = 0; r.go("p0");
+  auto again = [&] { r.e.setControl("f", 1); r.e.perform(Action::CurrentProgram, 9 / 127.f); r.run(0.01); r.e.poll(); return r.e.stripGain("s"); }; CHECK(again() != 0.5f, "stays as played"); r.e.settings().reload = true; CHECK(again() == 0.5f, "back as saved: %f", r.e.stripGain("s")); CHECK(!r.e.compareOn(), "and goes on from there");
+}
+
 static void programs() {
   Rig r; std::vector<Node*> p; for (auto* n : {"p0", "p1", "p2"}) { p.push_back(&Rig::node(*r.setA, Node::Patch, n)); p.back()->hasProgram = true; p.back()->program = (int)p.size() - 1; } auto& q = Rig::node(*r.setB, Node::Patch, "q"); q.hasProgram = q.hasBank = true; q.program = 1; q.bank = 2;
   std::vector<std::vector<uint8_t>> out; r.e.midiOut = [&](const std::string& port, const uint8_t* b, size_t n) { CHECK(port == "synth", "%s", port.c_str()); out.emplace_back(b, b + n); };
@@ -358,7 +363,7 @@ static void stress() {
 int main(int argc, char** argv) {
   QCoreApplication app(argc, argv); std::setlocale(LC_NUMERIC, "C");
   const auto tmp = std::filesystem::temp_directory_path() / ("openstage-live-" + newUid()); std::filesystem::create_directories(tmp);
-  if (argc < 2) { levels(); routing(); notes(); overrides(); patchChange(); programs(); steps(); controls(); clocks(); audioIn(tmp.string()); tunerMute(); alias(); }
+  if (argc < 2) { levels(); routing(); notes(); overrides(); patchChange(); programs(); steps(); reloads(); controls(); clocks(); audioIn(tmp.string()); tunerMute(); alias(); }
   stress();
   std::filesystem::remove_all(tmp);
   std::puts(fails ? "live FAILED" : "live ok"); return fails != 0;

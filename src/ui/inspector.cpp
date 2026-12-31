@@ -36,7 +36,7 @@ Inspector::Inspector(Session& s, QWidget* parent) : QWidget(parent), s_(s) {
   library = new LibraryView(s, this); library->hide(); mapping = new MappingPanel(s, this); mapping->hide();
   later_.setSingleShot(true); connect(&later_, &QTimer::timeout, this, &Inspector::rebuild);
   auto soon = [this] { later_.start(0); };
-  connect(&s, &Session::changed, this, soon); connect(&s, &Session::selectionChanged, this, soon);
+  connect(&s, &Session::changed, this, soon); connect(&s, &Session::selectionChanged, this, soon); connect(&s, &Session::nodesChanged, this, soon);
   rebuild();
 }
 void Inspector::openTab(const QString& t) { if (later_.isActive()) { later_.stop(); rebuild(); } for (int i = 0; i < tabs->count(); ++i) if (tabs->tabText(i) == t) tabs->setCurrentIndex(i); }
@@ -61,16 +61,18 @@ QWidget* Inspector::columns(const QString& tab, QHBoxLayout*& into) {
 void Inspector::nodePages() {
   Node& n = s_.node(); const std::string id = n.uid; auto get = [this, id]() -> Node* { auto p = pathTo(s_.root(), id); return p.empty() ? nullptr : p.back(); };
   const QString kindName = n.kind == Node::Concert ? tr("Concert") : n.kind == Node::Set ? tr("Set") : tr("Patch"); title_->setText(kindName + ": " + q(n.name)); const QString key = "node:" + q(id);
+  const int more = int(s_.alsoSelected().size()); auto also = [this] { return s_.alsoSelected(); }; if (more) title_->setText(tr("Multiple selection: %1").arg(more + 1));
   QHBoxLayout* h; auto* page = columns(tr("General"), h);
-  { Form<Node> f(s_, formColumn(page, h, kindName), key, get);
-    f.text(tr("Name"), &Node::name);
+  { Form<Node> f(s_, formColumn(page, h, kindName), key, get); f.others = also;
+    if (!more) f.text(tr("Name"), &Node::name);
     if (n.kind != Node::Concert) { f.figure(tr("Figure"), &Node::icon); f.color(tr("Colour"), &Node::color); f.check(tr("Skip in the list"), &Node::skip);
+      if (!more) {   // these belong to one patch
       f.check(tr("Has a program number"), &Node::hasProgram); if (n.hasProgram) { auto* w = new QSpinBox; const int base = counting().programs; w->setRange(base, base + 127); w->setValue(n.program + base); f.put(tr("Program"), w); connect(w, &QSpinBox::valueChanged, w, f.set<int>(tr("Program"), [base](Node& t, int v) { t.program = v - base; }, true));
         auto* twice = new QLabel; twice->setProperty("role", "warn"); f.put(QString(), twice); twice->setObjectName("programTwice");
         auto look = [this, twice, id = n.uid] { auto p = pathTo(s_.root(), id); const Node* o = p.empty() ? nullptr : sameProgram(s_.root(), *p.back()); twice->setText(o ? tr("Also used by %1").arg(q(o->name)) : QString()); }; look(); connect(&s_, &Session::changed, twice, look); connect(&s_, &Session::tweaked, twice, look); }
-      f.check(tr("Has a bank"), &Node::hasBank); if (n.hasBank) f.num(tr("Bank"), &Node::bank, 0, 16383); }
+      f.check(tr("Has a bank"), &Node::hasBank); if (n.hasBank) f.num(tr("Bank"), &Node::bank, 0, 16383); } }
   }
-  { Form<Node> f(s_, formColumn(page, h, tr("Time and pitch")), key, get);
+  { Form<Node> f(s_, formColumn(page, h, tr("Time and pitch")), key, get); f.others = also;
     if (n.kind != Node::Concert) f.check(tr("Own tempo"), &Node::hasTempo); if (n.hasTempo) f.real(tr("Tempo"), &Node::tempo, 20, 400, 1, tr(" bpm"));
     if (n.kind != Node::Concert) f.check(tr("Own time signature"), &Node::hasSignature); if (n.hasSignature) { f.num(tr("Beats in a bar"), &Node::sigNum, 1, 32); auto* w = new QComboBox; w->addItems({"1", "2", "4", "8", "16"}); w->setCurrentText(QString::number(n.sigDen)); f.put(tr("Beat value"), w); connect(w, &QComboBox::textActivated, w, f.set<QString>(tr("Beat value"), [](Node& t, const QString& v) { t.sigDen = v.toInt(); }, false)); }
     f.num(tr("Transpose"), &Node::transpose, -48, 48, {}, tr(" st"));
@@ -86,10 +88,10 @@ void Inspector::nodePages() {
     d.check(tr("Pass unmapped controllers to the strips"), &ConcertDoc::passUnmapped); d.check(tr("Send on unused program numbers"), &ConcertDoc::sendUnusedPrograms);
     d.pick(tr("Pan law"), &ConcertDoc::panLaw, {tr("0 dB"), tr("-3 dB"), tr("-4.5 dB"), tr("-6 dB")}); d.real(tr("Master tuning"), &ConcertDoc::masterTuning, -100, 100, 1, tr(" cents"), 1, 1);
   } else {
-    Form<Node> f(s_, formColumn(page, h, tr("When it is chosen")), key, get);
-    f.check(tr("Start only after the held notes end"), &Node::defer); f.check(tr("Silence the previous patch at once"), &Node::instantSilence); f.check(tr("Own stage layout"), &Node::hasLayout);
+    Form<Node> f(s_, formColumn(page, h, tr("When it is chosen")), key, get); f.others = also;
+    f.check(tr("Start only after the held notes end"), &Node::defer); f.check(tr("Silence the previous patch at once"), &Node::instantSilence); if (!more) { f.check(tr("Own stage layout"), &Node::hasLayout);
     auto* own = static_cast<QCheckBox*>(page->findChild<QWidget*>(key + ":" + tr("Own stage layout"))); disconnect(own, &QCheckBox::toggled, nullptr, nullptr);
-    connect(own, &QCheckBox::toggled, this, [this, get](bool on) { s_.edit(on ? tr("Give this level its own layout") : tr("Use the layout above"), [&] { Node* t = get(); if (on && t) { t->layout = s_.layout(); t->hasLayout = true; } else if (t) t->hasLayout = false; }); });
+    connect(own, &QCheckBox::toggled, this, [this, get](bool on) { s_.edit(on ? tr("Give this level its own layout") : tr("Use the layout above"), [&] { Node* t = get(); if (on && t) { t->layout = s_.layout(); t->hasLayout = true; } else if (t) t->hasLayout = false; }); }); }
   }
   h->addStretch();
   if (n.kind == Node::Concert) {
@@ -101,6 +103,7 @@ void Inspector::nodePages() {
     { Form<Met> f(s_, formColumn(page, h, tr("Output")), "metro", m); f.real(tr("Level"), &Met::gain, 0, 200, 5, " %", 100, 0); f.num(tr("First channel"), &Met::output, 0, 62); }
     h->addStretch();
   }
+  if (more) return;   // the rest belongs to one patch
   if (n.kind == Node::Patch) {
     auto* w = new QWidget; auto* v = new QVBoxLayout(w); v->setContentsMargins(10, 6, 10, 6); auto* row = new QHBoxLayout; auto* ed = new LayerEditor(s_); auto* key1 = new QPushButton(tr("Keys")); auto* vel = new QPushButton(tr("Velocity"));
     for (auto* b : {key1, vel}) { b->setCheckable(true); b->setAutoExclusive(true); row->addWidget(b); } key1->setChecked(true); auto* hint = new QLabel(ed->whatsThis()); hint->setProperty("role", "dim"); row->addWidget(hint); row->addStretch();

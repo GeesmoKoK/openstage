@@ -272,7 +272,7 @@ void PluginWindow::nativeEditor() {
 void PluginWindow::loadFile(const QString& f) { s_.edit(tr("Load %1").arg(QFileInfo(f).fileName()), [&] { if (auto* y = s_.slot(strip_.toStdString(), slot_)) y->file = f.toStdString(); }); }
 bool PluginWindow::savePreset(const QString& name) {
   QString n = name.trimmed(); n.remove(QRegularExpression("[/\\\\:*?\"<>|]")); auto* y = s_.slot(strip_.toStdString(), slot_); if (n.isEmpty() || n.startsWith('.') || !y) return false;
-  s_.captureStates(); QJsonObject o, ps; for (auto& [k, v] : y->params) ps[QString::number(k)] = v;
+  s_.captureAll(); QJsonObject o, ps; for (auto& [k, v] : y->params) ps[QString::number(k)] = v;
   o["params"] = ps; o["file"] = q(y->file); o["state"] = QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(y->state.data()), qsizetype(y->state.size())).toBase64());
   QSaveFile f(presetDir() + "/" + n + ".json"); if (!f.open(QIODevice::WriteOnly) || f.write(QJsonDocument(o).toJson()) < 0 || !f.commit()) return false;
   y->preset = n.toStdString(); return true;

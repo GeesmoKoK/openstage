@@ -75,7 +75,7 @@ void SlotButton::clear() {
   if (!s_.slot(strip, slot)) return;
   s_.edit(tr("Remove %1").arg(q(s_.slot(strip, slot)->name)), [&] { Strip* st = findStrip(s_.root(), strip); if (slot < 0) st->instrument = {}; else { auto& v = slot >= 100 ? st->midiFx : st->audioFx; v.erase(v.begin() + slot % 100); s_.shiftSlots(strip, slot, -1, slot); } });
 }
-void SlotButton::copy() { if (s_.slot(strip, slot)) { s_.captureStates(); slotClip = *s_.slot(strip, slot); haveSlot = true; } }
+void SlotButton::copy() { if (s_.slot(strip, slot)) { s_.captureAll(); slotClip = *s_.slot(strip, slot); haveSlot = true; } }
 void SlotButton::paste() { if (!haveSlot) return; s_.edit(tr("Paste %1").arg(q(slotClip.name)), [&] { Strip* st = findStrip(s_.root(), strip); if (slot < 0) { st->instrument = slotClip; return; } auto& v = slot >= 100 ? st->midiFx : st->audioFx; const size_t i = slot % 100; if (i < v.size()) v[i] = slotClip; else v.push_back(slotClip); }); }
 void SlotButton::move(int by) { s_.moveSlot(strip, slot, strip, slot + by, false); }
 void SlotButton::fillMenu(QMenu& m) {
@@ -162,7 +162,7 @@ class Column : public QWidget {
     m->addAction(QObject::tr("Copy strip"), v_, [v = v_] { v->copySelected(); }); m->addAction(QObject::tr("Paste strip"), v_, [v = v_] { v->paste(); })->setEnabled(bool(stripClip)); m->addAction(QObject::tr("Duplicate"), v_, [v = v_] { v->duplicateSelected(); });
     m->addAction(QObject::tr("Save strip as a sound..."), v_, [this] {
       auto* in = new QInputDialog(window()); in->setAttribute(Qt::WA_DeleteOnClose); in->setWindowTitle(QObject::tr("Save strip")); in->setLabelText(QObject::tr("Name in your library:")); in->setTextValue(q(s_.strip()->name));
-      QObject::connect(in, &QInputDialog::textValueSelected, v_, [v = v_, &s = s_, id = uid_](const QString& n) { s.captureStates(); auto* x = findStrip(s.root(), id); if (!x) return; Node one; one.uid = newUid(); one.name = n.trimmed().toStdString(); one.icon = x->icon; one.strips.push_back(cloneStrip(*x, true)); QString e;
+      QObject::connect(in, &QInputDialog::textValueSelected, v_, [v = v_, &s = s_, id = uid_](const QString& n) { s.captureAll(); auto* x = findStrip(s.root(), id); if (!x) return; Node one; one.uid = newUid(); one.name = n.trimmed().toStdString(); one.icon = x->icon; one.strips.push_back(cloneStrip(*x, true)); QString e;
         if (!saveSound(one, n, &e)) { auto* m = new QMessageBox(QMessageBox::Warning, QObject::tr("Save strip"), e, QMessageBox::Ok, v->window()); m->setAttribute(Qt::WA_DeleteOnClose); m->open(); } for (auto* l : v->window()->findChildren<LibraryView*>()) l->refresh(); }); in->open(); });
     m->addSeparator(); m->addAction(QObject::tr("Delete strip"), v_, [v = v_] { v->removeSelected(); }); m->popup(e->globalPos());
   }
@@ -321,7 +321,7 @@ void StripsView::openAddDialog() {
 }
 void StripsView::removeSelected() {
   Strip* s = s_.strip(); if (!s || s->type == StripType::Master) return;
-  const std::string id = s->uid; s_.captureStates();
+  const std::string id = s->uid; s_.captureAll();
   s_.edit(tr("Delete strip"), [&] {
     keepShared(s_.root(), {id});
     if (auto* n = s_.ownerOf(id)) std::erase_if(n->strips, [&](auto& x) { return x->uid == id; });
@@ -329,7 +329,7 @@ void StripsView::removeSelected() {
     walk(s_.root());
   });
 }
-void StripsView::copySelected() { if (s_.strip()) { s_.captureStates(); stripClip = cloneStrip(*s_.strip(), false); } }
+void StripsView::copySelected() { if (s_.strip()) { s_.captureAll(); stripClip = cloneStrip(*s_.strip(), false); } }
 void StripsView::paste(bool alias) {
   if (!stripClip) return;
   std::string id; const std::string owner = stripClip->aliasOf.empty() ? stripClip->uid : stripClip->aliasOf;

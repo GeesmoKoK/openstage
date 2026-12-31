@@ -70,6 +70,10 @@ class Session : public QObject {
   void touch(const Mapping& m) { emit touched(m); }
   QString mappingName(const Mapping&);
   void captureStates();                               // hosted plug-ins -> document
+  void captureAll() { captureStates(); engine.keepValues(); }   // and what mapped controls changed: before copying or writing
+  void selectNodes(const QStringList&);               // all that are selected in the list; node() is the one shown
+  std::vector<Node*> alsoSelected();                  // the others
+  int channelsUsed(bool out);                         // highest hardware channel of any strip
   // ---- device ----
   bool openAudio(QString* error);
   QString audioProblem() const { return audioProblem_; }   // empty = sound works; the session keeps trying to open the device
@@ -89,7 +93,7 @@ class Session : public QObject {
  signals:
   void changed();                                     // structure: rebuild
   void tweaked();                                     // values: refresh
-  void selectionChanged();
+  void selectionChanged(); void nodesChanged();
   void liveChanged();                                 // another patch sounds
   void fileChanged();
   void touched(const osg::Mapping&);                  // the user moved a parameter; for learning
@@ -112,7 +116,7 @@ class Session : public QObject {
   QTimer tick_, auto_, ports_;
   std::unique_ptr<sonora::IMidiDriver> midi_;
   QStringList inputs_, outputs_;
-  bool moved_ = false, autosaved_ = false, audioWanted_ = false; QString audioProblem_; qint64 audioRetry_ = 0;
+  QStringList nodes_; int askedIn_ = 0, askedOut_ = 0; bool channelsLook_ = true, moved_ = false, autosaved_ = false, audioWanted_ = false; QString audioProblem_; qint64 audioRetry_ = 0;
   void watchAudio();
 };
 

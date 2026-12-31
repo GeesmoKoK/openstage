@@ -1,4 +1,5 @@
 #include "patch_list.h"
+#include <QFileInfo>
 #include <QDropEvent>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -48,23 +49,24 @@ PatchList::PatchList(Session& s, QWidget* parent) : QWidget(parent), s_(s) {
   tree->setItemDelegate(new Row(tree)); tree->setSelectionMode(QAbstractItemView::ExtendedSelection); tree->setDragDropMode(QAbstractItemView::InternalMove); tree->setIndentation(15); tree->setIconSize({14, 14}); tree->setEditTriggers(QAbstractItemView::EditKeyPressed); tree->setContextMenuPolicy(Qt::CustomContextMenu); tree->setAccessibleName(tr("Patch list")); tree->setUniformRowHeights(true); v->addWidget(tree, 1);
   setWhatsThis(tr("Click plays a patch, double click renames it, drag puts it elsewhere. The second column is the program number."));
   later_.setSingleShot(true); connect(&later_, &QTimer::timeout, this, &PatchList::rebuild); connect(&s, &Session::changed, this, [this] { later_.start(0); }); connect(&s, &Session::tweaked, this, &PatchList::refresh); connect(&s, &Session::liveChanged, this, &PatchList::refresh);
-  connect(&s, &Session::selectionChanged, this, [this] { if (filling_ || later_.isActive()) return; const auto id = q(s_.node().uid); if (selected().contains(id)) return; filling_ = true; tree->clearSelection(); if (auto* i = item(id)) { tree->setCurrentItem(i); tree->scrollToItem(i); } filling_ = false; });
+  connect(&s, &Session::selectionChanged, this, [this] { if (filling_ || later_.isActive()) return; const auto id = q(s_.node().uid); if (selected().contains(id)) return; filling_ = true; tree->clearSelection(); if (auto* i = item(id)) { tree->setCurrentItem(i); tree->scrollToItem(i); } filling_ = false; s_.selectNodes(selected()); });
   connect(np, &QToolButton::clicked, this, &PatchList::addPatch); connect(ns, &QToolButton::clicked, this, &PatchList::addSet); tree->number = [this](const QString& k) { return typeNumber(k); };
   connect(tree, &PatchTree::moved, this, [this](const QStringList& ids, const QString& target, int where, bool copied) {
     if (!copied) return moveTo(ids, target, where);
     const auto r = roots(s_, ids); if (r.isEmpty()) return;
-    s_.captureStates(); std::vector<std::unique_ptr<Node>> v; for (auto& i : r) v.push_back(cloneNode(*pathTo(s_.root(), i.toStdString()).back(), true));
+    s_.captureAll(); std::vector<std::unique_ptr<Node>> v; for (auto& i : r) v.push_back(cloneNode(*pathTo(s_.root(), i.toStdString()).back(), true));
     std::string anchor = target.isEmpty() ? s_.root().uid : target.toStdString(); auto p = pathTo(s_.root(), anchor);
     if (where < 0 && p.size() > 1) { auto& c = p[p.size() - 2]->children; for (size_t i = 0; i < c.size(); ++i) if (c[i]->uid == anchor) { anchor = i ? c[i - 1]->uid : p[p.size() - 2]->uid; break; } }
     s_.selectNode(anchor); insert(std::move(v), tr("Copy"));
   });
   connect(tree, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem* i) { if (!filling_ && i) { filling_ = true; s_.selectNode(i->data(0, kUid).toString().toStdString()); filling_ = false; } });
+  connect(tree, &QTreeWidget::itemSelectionChanged, this, [this] { if (!filling_) s_.selectNodes(selected()); });
   connect(tree, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* i) { if (s_.focus() != Session::OnNode || q(s_.node().uid) != i->data(0, kUid).toString()) { filling_ = true; s_.selectNode(i->data(0, kUid).toString().toStdString()); filling_ = false; } });
   connect(tree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* i, int c) { tree->editItem(i, c); });
   connect(tree, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* i, int c) {
     if (filling_) return;
     const auto id = i->data(0, kUid).toString().toStdString(); const QString t = i->text(c);
-    s_.edit(c ? tr("Change program number") : tr("Rename"), [&] { auto p = pathTo(s_.root(), id); if (p.empty()) return; Node& n = *p.back(); if (!c) n.name = t.toStdString(); else { bool ok; const int k = t.toInt(&ok); n.hasProgram = ok && k >= 1 && k <= 128; if (n.hasProgram) n.program = k - 1; } });
+    s_.edit(c ? tr("Change program number") : tr("Rename"), [&] { auto p = pathTo(s_.root(), id); if (p.empty()) return; Node& n = *p.back(); if (!c) n.name = t.toStdString(); else { bool ok; const int k = t.toInt(&ok); const int no = k - counting().programs; n.hasProgram = ok && no >= 0 && no < 128; if (n.hasProgram) n.program = no; } });
   });
   auto fold = [this](QTreeWidgetItem* i, bool on) { if (filling_ || !find->text().isEmpty()) return; auto p = pathTo(s_.root(), i->data(0, kUid).toString().toStdString()); if (!p.empty()) p.back()->expanded = on; };
   connect(tree, &QTreeWidget::itemExpanded, this, [fold](QTreeWidgetItem* i) { fold(i, true); }); connect(tree, &QTreeWidget::itemCollapsed, this, [fold](QTreeWidgetItem* i) { fold(i, false); });
@@ -82,7 +84,7 @@ void PatchList::rebuild() {
   auto* top = make(s_.root(), 0); if (!top) { filling_ = false; return; } tree->addTopLevelItem(top);
   std::function<void(QTreeWidgetItem*, const Node&)> open = [&](QTreeWidgetItem* i, const Node& n) { i->setExpanded(!text.isEmpty() || n.expanded || n.kind == Node::Concert); for (int k = 0; k < i->childCount(); ++k) if (auto p = pathTo(s_.root(), i->child(k)->data(0, kUid).toString().toStdString()); !p.empty()) open(i->child(k), *p.back()); }; open(top, s_.root());
   const auto id = q(s_.node().uid); if (auto* i = item(id)) { tree->setCurrentItem(i); if (was.contains(id)) for (auto& w : was) if (auto* k = item(w)) k->setSelected(true); }
-  filling_ = false; refresh();
+  filling_ = false; refresh(); s_.selectNodes(selected());
 }
 void PatchList::refresh() {
   filling_ = true; const QString live = q(s_.engine.currentPatch());
@@ -123,7 +125,7 @@ void PatchList::setFromSelection() {
 void PatchList::combine() {
   std::vector<Node*> from; for (auto& i : roots(s_, selected())) if (auto* n = pathTo(s_.root(), i.toStdString()).back(); n->kind == Node::Patch) from.push_back(n);
   if (from.size() < 2) return;
-  s_.captureStates(); auto made = cloneNode(*from[0], true); QStringList names{q(from[0]->name)}; made->hasProgram = false;
+  s_.captureAll(); auto made = cloneNode(*from[0], true); QStringList names{q(from[0]->name)}; made->hasProgram = false;
   for (size_t i = 1; i < from.size(); ++i) {
     auto c = cloneNode(*from[i], true); names << q(from[i]->name);
     for (auto& s : c->strips) made->strips.push_back(std::move(s));
@@ -147,12 +149,12 @@ bool PatchList::typeNumber(const QString& k) {
   for (auto* p : patches(s_.root())) if (p->hasProgram && p->program + counting().programs == n) { s_.selectNode(std::string(p->uid)); break; }
   return true;
 }
-void PatchList::copy() { auto ids = roots(s_, selected()); if (ids.isEmpty()) return; s_.captureStates(); clip.clear(); for (auto& i : ids) clip.push_back(cloneNode(*pathTo(s_.root(), i.toStdString()).back(), false)); }
+void PatchList::copy() { auto ids = roots(s_, selected()); if (ids.isEmpty()) return; s_.captureAll(); clip.clear(); for (auto& i : ids) clip.push_back(cloneNode(*pathTo(s_.root(), i.toStdString()).back(), false)); }
 void PatchList::paste() { std::vector<std::unique_ptr<Node>> v; for (auto& n : clip) v.push_back(cloneNode(*n, true)); insert(std::move(v), tr("Paste")); }
-void PatchList::duplicate() { auto ids = roots(s_, selected()); std::vector<std::unique_ptr<Node>> v; s_.captureStates(); for (auto& i : ids) { v.push_back(cloneNode(*pathTo(s_.root(), i.toStdString()).back(), true)); v.back()->name += tr(" copy").toStdString(); } insert(std::move(v), tr("Duplicate")); }
+void PatchList::duplicate() { auto ids = roots(s_, selected()); std::vector<std::unique_ptr<Node>> v; s_.captureAll(); for (auto& i : ids) { v.push_back(cloneNode(*pathTo(s_.root(), i.toStdString()).back(), true)); v.back()->name += tr(" copy").toStdString(); } insert(std::move(v), tr("Duplicate")); }
 void PatchList::remove() {
   const auto ids = roots(s_, selected()); if (ids.isEmpty()) return;
-  s_.captureStates(); auto ps = patches(s_.root(), true); std::string next; bool passed = false; auto gone = [&](Node* n) { for (auto* k : pathTo(s_.root(), n->uid)) if (ids.contains(q(k->uid))) return true; return false; };
+  s_.captureAll(); auto ps = patches(s_.root(), true); std::string next; bool passed = false; auto gone = [&](Node* n) { for (auto* k : pathTo(s_.root(), n->uid)) if (ids.contains(q(k->uid))) return true; return false; };
   for (auto* n : ps) { if (gone(n)) passed = true; else { if (passed) { next = n->uid; break; } next = n->uid; } }
   s_.edit(ids.size() == 1 ? tr("Delete %1").arg(q(pathTo(s_.root(), ids[0].toStdString()).back()->name)) : tr("Delete %1 items").arg(ids.size()), [&] { std::vector<std::string> v; for (auto& i : ids) v.push_back(i.toStdString()); keepShared(s_.root(), v); for (auto& i : v) take(s_, i); });
   s_.selectNode(next.empty() ? s_.root().uid : next);
@@ -179,14 +181,23 @@ void PatchList::moveTo(const QStringList& list, const QString& target, int where
   });
 }
 void PatchList::repeatMove() { if (!lastTarget_.isEmpty()) moveTo(selected(), lastTarget_, lastWhere_); }
-void PatchList::step(int by) { const auto ps = patches(s_.root()); if (ps.empty()) return; const auto now = s_.engine.currentPatch(); int at = -1; for (size_t i = 0; i < ps.size(); ++i) if (ps[i]->uid == now) at = int(i); s_.selectNode(std::string(ps[at < 0 ? 0 : std::clamp(at + by, 0, int(ps.size()) - 1)]->uid)); }
+// The selected screen control stays selected, so that patches can be compared.
+void PatchList::walkTo(const std::string& id) { const auto was = s_.focus() == Session::OnControl ? s_.controls() : QStringList(); s_.selectNode(id); QStringList c; for (auto& i : was) if (s_.control(i)) c << i; if (!c.isEmpty()) s_.selectControls(c); }
+void PatchList::step(int by) { const auto ps = patches(s_.root()); if (ps.empty()) return; const auto now = s_.engine.currentPatch(); int at = -1; for (size_t i = 0; i < ps.size(); ++i) if (ps[i]->uid == now) at = int(i); walkTo(std::string(ps[at < 0 ? 0 : std::clamp(at + by, 0, int(ps.size()) - 1)]->uid)); }
 void PatchList::stepSet(int by) {
   std::vector<Node*> firsts; int at = -1; const auto live = s_.livePath();
   for (auto& c : s_.root().children) { const auto ps = patches(*c); if (ps.empty()) continue; if (live.size() > 1 && live[1] == c.get()) at = int(firsts.size()); if (c->kind == Node::Set || c.get() == (live.size() > 1 ? live[1] : nullptr)) firsts.push_back(ps[0]); }
-  if (!firsts.empty()) s_.selectNode(std::string(firsts[std::clamp(at + by, 0, int(firsts.size()) - 1)]->uid));
+  if (!firsts.empty()) walkTo(std::string(firsts[std::clamp(at + by, 0, int(firsts.size()) - 1)]->uid));
 }
 bool PatchList::importFile(const QString& path, QString* error) { std::string err; auto n = readPatch(path.toStdString(), &err); if (!n) { if (error) *error = err.empty() ? tr("The patch could not be read.") : q(err); return false; } std::vector<std::unique_ptr<Node>> v; v.push_back(cloneNode(*n, true)); insert(std::move(v), tr("Import %1").arg(q(n->name))); return true; }
-bool PatchList::exportFile(const QString& path, QString* error) { s_.captureStates(); std::string err; const bool ok = writePatch(s_.node(), path.toStdString(), &err); if (!ok && error) *error = err.empty() ? tr("The patch could not be written.") : q(err); return ok; }
+bool PatchList::exportFile(const QString& path, QString* error) {
+  s_.captureAll(); std::string err; const auto ids = roots(s_, selected()); std::unique_ptr<Node> many;
+  if (ids.size() > 1) {   // several: together in a set, those of a selected set one after another
+    many = fresh(Node::Set, QFileInfo(path).completeBaseName());
+    for (auto& i : ids) { Node& n = *pathTo(s_.root(), i.toStdString()).back(); if (n.kind == Node::Patch) many->children.push_back(cloneNode(n, false)); else for (auto* p : patches(n, true)) many->children.push_back(cloneNode(*p, false)); }
+  }
+  const bool ok = writePatch(many ? *many : s_.node(), path.toStdString(), &err); if (!ok && error) *error = err.empty() ? tr("The patch could not be written.") : q(err); return ok;
+}
 void PatchList::fillMenu(QMenu& m) {
   auto act = [&](const QString& t, auto fn) { return m.addAction(t, this, fn); };
   act(tr("New patch"), [this] { addPatch(); }); act(tr("New set"), [this] { addSet(); }); act(tr("Set from the selection"), [this] { setFromSelection(); }); act(tr("Combine into one patch"), [this] { combine(); })->setEnabled(selected().size() > 1); m.addSeparator();

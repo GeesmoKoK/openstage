@@ -6,6 +6,7 @@
 #include <QComboBox>
 #include <QInputDialog>
 #include <QLabel>
+#include "format/concert_file.h"
 #include <QToolTip>
 #include <QSpinBox>
 #include <QLineEdit>
@@ -201,6 +202,23 @@ static void round8() {
   // settings
   SettingsDialog d(s, &r.w); auto* c = d.findChild<QCheckBox*>("clockIn"); CHECK(c && c->isChecked()); if (c) { c->setChecked(false); CHECK(!QSettings().value("midi/clockIn").toBool()); s.engine.midi({"x", 0xFA, 0, 0}); wait(); CHECK(!s.engine.playing()); c->setChecked(true); }
 }
+static void round9() {
+  Rig r("Bare Stage"); auto& s = r.s; const auto a = s.node().uid; r.act("instrumentStrip"); const auto id = s.strip()->uid;
+  // a copy has what the controls changed
+  ScreenControl f = defaultControl(ControlType::FaderV); f.uid = "f9"; s.edit("map", [&] { s.root().layout.controls.push_back(f); Mapping m; m.strip = id; s.root().mappings["f9"] = {m}; }); s.engine.setControl("f9", .3f); const float g = s.engine.stripGain(id); s.selectNode(a); r.act("duplicate"); wait(); const auto b = s.node().uid; CHECK(b != a && !s.node().strips.empty() && std::abs(s.node().strips.back()->gain - g) < 1e-4f);
+  // stepping keeps the selected control
+  s.selectControls({"f9"}); r.act("prevPatch"); wait(); CHECK(s.node().uid == a && s.focus() == Session::OnControl && s.controls() == QStringList{"f9"}); s.selectNode(b); wait();
+  // several patches at once
+  auto* t = r.w.patches->tree; for (QTreeWidgetItemIterator i(t); *i; ++i) if ((*i)->data(0, Qt::UserRole).toString() == q(a)) (*i)->setSelected(true); wait(); CHECK(s.alsoSelected().size() == 1); auto box = [&](const char* n) { for (auto* c : r.w.inspector->findChildren<QCheckBox*>()) if (c->isVisible() && c->accessibleName() == n) return c; return (QCheckBox*)nullptr; };
+  CHECK(!box("Has a program number")); auto* c = box("Silence the previous patch at once"); CHECK(c); auto silent = [&](const std::string& n) { return pathTo(s.root(), n).back()->instantSilence; }; if (c) { c->setChecked(true); wait(); CHECK(silent(a) && silent(b)); r.act("undo"); wait(); CHECK(!silent(a) && !silent(b)); }
+  for (QTreeWidgetItemIterator i(t); *i; ++i) (*i)->setSelected((*i)->data(0, Qt::UserRole).toString() == q(a) || (*i)->data(0, Qt::UserRole).toString() == q(b)); QTemporaryDir d; QString e; const auto file = d.filePath("Two.patch"); CHECK(r.w.patches->exportFile(file, &e)); std::string err; auto two = readPatch(file.toStdString(), &err); CHECK(two && two->kind == Node::Set && two->children.size() == 2);
+  t->clearSelection(); wait(); for (int k = 0; k < 2; ++k) for (QTreeWidgetItemIterator i(t); *i; ++i) if ((*i)->data(0, Qt::UserRole).toString() == q(k ? b : a)) { (*i)->setSelected(true); wait(); } CHECK(t->selectedItems().size() == 2);   // one by one, with time in between
+  s.selectNode(b); wait(); CHECK(s.alsoSelected().size() + 1 == size_t(t->selectedItems().size()));
+  // channels follow the strips
+  s.edit("out", [&] { findStrip(s.root(), id)->output = 6; findStrip(s.root(), id)->outputIsBus = false; findStrip(s.root(), id)->outputStereo = true; }); CHECK(s.channelsUsed(true) == 8);
+  // programs written from 0
+  counting().programs = 0; for (QTreeWidgetItemIterator i(t); *i; ++i) if ((*i)->data(0, Qt::UserRole).toString() == q(b)) { (*i)->setText(1, "0"); break; } CHECK(pathTo(s.root(), b).back()->hasProgram && pathTo(s.root(), b).back()->program == 0); counting().programs = 1;
+}
 static void stage() {
   Rig r("Keyboard Rig", true); auto* st = r.w.stage; r.act("modePerform"); CHECK(!r.w.patches->isVisible() && st->isVisible()); const auto kid = r.ctl(ControlType::Keyboard)->uid; const QRectF k = st->screenRect(q(kid)); const QPointF p(k.center().x(), k.bottom() - 8);
   mouse(st, QEvent::MouseButtonPress, p); CHECK(until([&] { return !r.s.engine.heldNotes(kid).empty(); })); float pk[2] = {}; CHECK(until([&] { r.s.engine.masterMeter(pk); return pk[0] > .001f; })); mouse(st, QEvent::MouseButtonRelease, p); CHECK(until([&] { return r.s.engine.heldNotes(kid).empty(); }));
@@ -233,7 +251,7 @@ static void windows() {
   std::map<QString, QString> used; for (auto* a : r.w.shortcuts->actions()) for (auto& k : a->shortcuts()) { auto& o = used[k.toString()]; if (!o.isEmpty()) { ++fails; std::printf("same key: %s %s\n", qPrintable(o), qPrintable(a->objectName())); } o = a->objectName(); } auto* np = r.w.action("newPatch"); CHECK(r.w.shortcuts->assign(np, QKeySequence("Ctrl+J")) && np->shortcut() == QKeySequence("Ctrl+J"));
 }
 int main(int argc, char** argv) {
-  static const std::vector<std::pair<const char*, void (*)()>> groups{{"patches", patchList}, {"round1", round1}, {"round2", round2}, {"round3", round3}, {"round4", round4}, {"round5", round5}, {"round6", round6}, {"round7", round7}, {"round8", round8}, {"stage", stage}, {"layout", layoutMode}, {"strips", strips}, {"inspectors", inspectors}, {"files", files}, {"windows", windows}};
+  static const std::vector<std::pair<const char*, void (*)()>> groups{{"patches", patchList}, {"round1", round1}, {"round2", round2}, {"round3", round3}, {"round4", round4}, {"round5", round5}, {"round6", round6}, {"round7", round7}, {"round8", round8}, {"round9", round9}, {"stage", stage}, {"layout", layoutMode}, {"strips", strips}, {"inspectors", inspectors}, {"files", files}, {"windows", windows}};
   qputenv("QT_QPA_PLATFORM", "offscreen"); QTemporaryDir home; for (auto [k, v] : {std::pair{"XDG_CONFIG_HOME", "/c"}, {"XDG_DATA_HOME", "/d"}}) { QDir().mkpath(home.path() + v); qputenv(k, (home.path() + v).toUtf8()); }
   QApplication app(argc, argv); app.setOrganizationName("OpenStage"); app.setApplicationName("OpenStage"); QSettings::setDefaultFormat(QSettings::IniFormat); app.setQuitOnLastWindowClosed(false);
   if (argc < 2) { std::vector<std::unique_ptr<QProcess>> ps; for (auto& g : groups) { ps.push_back(std::make_unique<QProcess>()); ps.back()->setProcessChannelMode(QProcess::ForwardedChannels); ps.back()->start(app.applicationFilePath(), {g.first}); }

@@ -34,6 +34,7 @@ Session::Session(QObject* parent) : QObject(parent) {
   };
   engine.onUiAction = [this](Action a, float v) { emit uiAction(int(a), v); };
   engine.midiOut = [this](const std::string& port, const uint8_t* d, size_t n) { if (midi_) midi_->send("out:" + port, d, n, 0); };
+  connect(this, &Session::changed, this, [this] { channelsLook_ = true; });
   connect(&tick_, &QTimer::timeout, this, [this] { engine.poll(); watchAudio(); if (engine.takeMoved() && !moved_) { moved_ = true; emit fileChanged(); } emit tick(); });
   tick_.start(33);
   connect(&auto_, &QTimer::timeout, this, [this] { if (!onStage) autosave(); });
@@ -74,7 +75,7 @@ bool Session::save(const QString& to, QString* error) {
   QString p = to.isEmpty() ? path() : to;
   if (p.isEmpty()) { if (error) *error = tr("The concert has no file yet."); return false; }
   if (!p.endsWith(".concert")) p += ".concert";
-  captureStates(); engine.keepValues();
+  captureAll();
   if (p != path() || root().name == "Untitled Concert") root().name = QFileInfo(p).completeBaseName().toStdString();
   std::string err;
   if (!writeConcert(*doc_, p.toStdString(), &err)) { if (error) *error = err.empty() ? tr("The concert could not be written.") : q(err); return false; }
@@ -98,7 +99,7 @@ void Session::addRecent(const QString& p) {
 static QString autosavePath() { return dataDir("autosave") + "/session.concert"; }
 void Session::autosave() {
   if (!dirty()) return;
-  captureStates(); engine.keepValues();
+  captureAll();
   std::string err;
   if (writeConcert(*doc_, autosavePath().toStdString(), &err)) { QSettings().setValue("autosave/original", path()); autosaved_ = true; }
 }
@@ -179,6 +180,22 @@ void Session::selectNode(const std::string& uid) {
   node_ = uid; focus_ = OnNode; strip_.clear();
   if (p.back()->kind == Node::Patch && engine.currentPatch() != uid) { engine.selectPatch(uid, true); emit liveChanged(); }
   emit selectionChanged();
+}
+void Session::selectNodes(const QStringList& n) { if (nodes_ == n) return; nodes_ = n; emit nodesChanged(); }
+std::vector<Node*> Session::alsoSelected() {
+  std::vector<Node*> v; if (!nodes_.contains(q(node_)) || node().kind == Node::Concert) return v;
+  for (auto& i : nodes_) if (auto p = pathTo(root(), i.toStdString()); p.size() > 1 && p.back()->uid != node_) v.push_back(p.back());
+  return v;
+}
+int Session::channelsUsed(bool out) {
+  int most = 0; std::function<void(Node&)> walk = [&](Node& n) {
+    for (auto& s : n.strips) {
+      if (out && s->type != StripType::Master && !s->outputIsBus && s->output >= 0) most = std::max(most, s->output + (s->outputStereo || s->type == StripType::Output ? 2 : 1));
+      if (!out && (s->type == StripType::Audio || s->type == StripType::External) && s->input >= 0) most = std::max(most, s->input + (s->inputStereo ? 2 : 1));
+    }
+    for (auto& c : n.children) walk(*c);
+  };
+  walk(root()); if (out) most = std::max(most, doc().metronome.output + 2); return std::min(most, 64);
 }
 void Session::selectStrip(const std::string& uid) { if (strip_ == uid && focus_ == OnStrip) return; strip_ = uid; focus_ = uid.empty() ? OnNode : OnStrip; emit selectionChanged(); }
 void Session::selectControls(const QStringList& c) {
@@ -289,7 +306,7 @@ bool Session::openAudio(QString* error) {
   QSettings s; sonora::AudioDeviceConfig c;
   c.inputId = s.value("audio/input").toString().toStdString(); c.outputId = s.value("audio/output").toString().toStdString();
   c.sampleRate = s.value("audio/rate", 48000).toInt(); c.bufferSize = s.value("audio/buffer", 128).toInt();
-  c.inChannels = s.value("audio/inputs", 2).toInt(); c.outChannels = s.value("audio/outputs", 2).toInt();
+  c.inChannels = askedIn_ = std::max(s.value("audio/inputs", 2).toInt(), channelsUsed(false)); c.outChannels = askedOut_ = std::max(s.value("audio/outputs", 2).toInt(), channelsUsed(true));
   std::string err; audioWanted_ = true;
   const bool ok = engine.openAudio(headless() ? "null" : "rtaudio", c, &err);
   if (!ok && error) *error = err.empty() ? tr("The audio device could not be opened.") : q(err);
@@ -298,7 +315,10 @@ bool Session::openAudio(QString* error) {
 }
 void Session::watchAudio() {
   if (!audioWanted_) return;
-  if (auto* d = engine.driver(); d && d->isRunning()) return;
+  if (auto* d = engine.driver(); d && d->isRunning()) {   // a strip was sent to channels that are not open yet
+    if (channelsLook_) { channelsLook_ = false; if (channelsUsed(true) > askedOut_ || channelsUsed(false) > askedIn_) openAudio(nullptr); }
+    return;
+  }
   if (audioProblem_.isEmpty()) { auto* d = engine.driver(); const auto e = d ? d->lastError() : std::string(); audioProblem_ = e.empty() ? tr("The audio device is gone.") : q(e); audioRetry_ = now() + 1000; }
   else if (now() >= audioRetry_) openAudio(nullptr);
 }
@@ -333,7 +353,7 @@ QString Session::slotProblem(const std::string& strip, int at) {
   auto p = std::dynamic_pointer_cast<tram::Vst3Processor>(engine.processor(strip, at)); return p ? q(p->error()) : QString();
 }
 QString Session::missing(const QStringList& inputs) {
-  const auto path = livePath(); QStringList dead, away; bool keys = false; std::vector<std::string> named;
+  const auto path = livePath(); QStringList dead, away, quiet; bool keys = false; std::vector<std::string> named;
   for (auto* n : path) for (auto& s : n->strips) {
     keys |= s->type == StripType::Instrument || s->type == StripType::External; named.push_back(s->device);
     auto look = [&](int i) { if (!slotProblem(s->uid, i).isEmpty()) dead << q(slot(s->uid, i)->name); }; look(-1);
@@ -341,14 +361,19 @@ QString Session::missing(const QStringList& inputs) {
   }
   const auto& screen = effectiveLayout(path).controls; for (auto& c : screen) named.push_back(c.hw.device);
   for (auto& d : named) if (!d.empty() && !inputs.contains(q(d)) && std::none_of(screen.begin(), screen.end(), [&](auto& c) { return c.uid == d; })) away << q(d);
-  dead.removeDuplicates(); away.removeDuplicates(); QStringList out;
+  if (auto* d = engine.driver(); d && d->isRunning()) for (auto* n : path) for (auto& s : n->strips) {
+    if (s->type != StripType::Master && !s->outputIsBus && s->output >= d->outputChannels()) quiet << tr("output %1").arg(s->output + 1);
+    if ((s->type == StripType::Audio || s->type == StripType::External) && s->input >= d->inputChannels()) quiet << tr("input %1").arg(s->input + 1);
+  }
+  quiet.removeDuplicates(); dead.removeDuplicates(); away.removeDuplicates(); QStringList out;
   if (!dead.isEmpty()) out << tr("These plug-ins cannot play here: %1.").arg(dead.join(", "));
+  if (!quiet.isEmpty()) out << tr("The audio device does not have: %1.").arg(quiet.join(", "));
   if (QSettings().value("midi/warn", true).toBool()) { if (inputs.isEmpty() && keys) out << tr("No MIDI device is connected."); else if (!away.isEmpty()) out << tr("Not connected: %1.").arg(away.join(", ")); }
   return out.join(" ");
 }
 QStringList Session::midiOutputs() const { return outputs_; }
 void Session::loadSettings() {
-  QSettings s; auto& e = engine.settings(); e.programBase = counting().programs; engine.setMidiClockIn(s.value("midi/clockIn", true).toBool());
+  QSettings s; auto& e = engine.settings(); e.programBase = counting().programs; e.reload = s.value("midi/reload", false).toBool(); engine.setMidiClockIn(s.value("midi/clockIn", true).toBool());
   e.onPatch = OnPatch(s.value("live/onPatch", int(OnPatch::Keep)).toInt()); e.hwMove = HwMove(s.value("live/hwMove", int(HwMove::Jump)).toInt());
   e.silencePreviousSec = s.value("live/silence", 8.0).toDouble(); e.tuningCents = s.value("live/tuning", 0.0).toDouble();
   e.countIn = s.value("record/countIn", false).toBool(); e.recordBits = s.value("record/bits", 24).toInt();
