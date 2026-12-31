@@ -163,6 +163,7 @@ void SettingsDialog::midiPage() {
 void showAbout(QWidget* parent) {
   auto* m = new QMessageBox(parent); m->setAttribute(Qt::WA_DeleteOnClose); m->setWindowTitle(QObject::tr("About OpenStage")); QPixmap px(64, 64); px.fill(Qt::transparent); { QPainter p(&px); drawIcon(p, "stage", {2, 2, 60, 60}, accent); } m->setIconPixmap(px);
   m->setText(QObject::tr("<b>OpenStage %1</b><br>A host for playing keyboards, guitar and voice on stage.").arg(QCoreApplication::applicationVersion())); m->setInformativeText(QObject::tr("Free software. Built with Qt, the VST3 SDK, RtAudio and RtMidi; their licences are in THIRD-PARTY.md. All sounds, figures and texts are our own.")); m->open();
+  for (auto* l : m->findChildren<QLabel*>()) l->setTextFormat(Qt::RichText);   // our own text
 }
 
 }  // namespace osg::ui

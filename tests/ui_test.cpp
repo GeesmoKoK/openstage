@@ -197,6 +197,7 @@ static void round8() {
   // markup in a name stays text, in tool tips and messages
   const QString bad = "<b>x</b><img src='/etc/hostname'>"; for (int k = 0; k < 2; ++k) { QToolTip::showText({10, 10 + k}, bad + QString::number(k), b); wait(); int seen = 0; for (auto* w : QApplication::allWidgets()) if (auto* t = qobject_cast<QLabel*>(w); t && t->text().startsWith("<b>x")) { ++seen; CHECK(t->textFormat() == Qt::PlainText); } CHECK(seen == 1); } QToolTip::hideText();
   { QMessageBox m(&r.w); m.setText(bad); m.show(); wait(); for (auto* t : m.findChildren<QLabel*>()) if (t->text() == bad) CHECK(t->textFormat() == Qt::PlainText); }
+  showAbout(&r.w); wait(); { auto* m = r.w.findChild<QMessageBox*>(); CHECK(m); if (m) { bool bold = false; for (auto* t : m->findChildren<QLabel*>()) if (t->text().startsWith("<b>OpenStage")) bold = t->textFormat() == Qt::RichText; CHECK(bold); m->close(); } }
   // settings
   SettingsDialog d(s, &r.w); auto* c = d.findChild<QCheckBox*>("clockIn"); CHECK(c && c->isChecked()); if (c) { c->setChecked(false); CHECK(!QSettings().value("midi/clockIn").toBool()); s.engine.midi({"x", 0xFA, 0, 0}); wait(); CHECK(!s.engine.playing()); c->setChecked(true); }
 }
