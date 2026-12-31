@@ -101,5 +101,9 @@ All six were checked against the source and the guide text and are right. All si
 Also repaired from what was seen outside the six: Shift and drag moves a selected control along one axis. Our waveform shows the whole file
 with a moving playhead, where the reference scrolls the file under a fixed one.
 
-Still open for a later round: moving one member of a group, Playback groups that stop each other, groups in Loopback, more latch modes in
-the arpeggiator, creating an assignment from the table, and the Fade Out, Count-in and Metronome buttons of Playback.
+Repaired after the round: playbacks and loopbacks share 26 groups, start, stop, jump, cycle, fade, record, undo and reverse together, and
+starting one group stops the others; both have a Fade button that can be taken back. A group of screen controls moves as one in the guide
+too, so that note was not a difference.
+
+Still open for a later round: more latch modes in the arpeggiator, creating an assignment from the table, and the Count-in and Metronome
+buttons of Playback and Loopback.

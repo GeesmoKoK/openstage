@@ -33,6 +33,7 @@ using namespace theme;
 
 QStringList valueNames(const std::string& id, const std::string& param) {
   const QString p = q(param), key = q(id) + "/" + p; auto t = [](const char* s) { return QObject::tr(s).split('|'); };
+  if (param == "Group" && (id == "osg.playback" || id == "osg.loopback")) { QStringList l{QObject::tr("None")}; for (char c = 'A'; c <= 'Z'; ++c) l << QString(QChar(c)); return l; }
   static const QRegularExpression band("^B\\d ");
   if (id == "sonora.eq8" && p.contains(band)) { const QString k = p.mid(3); if (k == "Type") return t("Bell|Low shelf|High shelf|High-pass|Low-pass|Notch|Band-pass|All-pass"); if (k == "Slope") return t("6 dB|12 dB|18 dB|24 dB|36 dB|48 dB|72 dB|96 dB"); if (k == "Mode") return t("Stereo|Mid|Side|Left|Right"); if (k == "Dyn Mode") return t("Off|Compress|Expand"); return {}; }
   if (p.startsWith("Sync") && id.rfind("sonora.", 0) == 0) return t("Free|1/1|1/2|1/4|1/8|1/16|1/32|1/2 dotted|1/4 dotted|1/8 dotted|1/16 dotted|1/2 triplet|1/4 triplet|1/8 triplet|1/16 triplet");
@@ -214,7 +215,7 @@ void PluginWindow::build() {
   std::map<QString, int> count; const int n = proc_->paramCount(); auto word = [](const QString& t) { const int i = t.indexOf(' '); return i > 0 ? t.left(i) : QString(); };
   for (int i = 0; i < n; ++i) ++count[word(QString::fromUtf8(proc_->paramInfo(i).name))];
   std::vector<std::pair<QString, std::vector<sonora::ParamInfo>>> groups{{tr("Transport"), {}}, {tr("Main"), {}}};   // the buttons of a player come first, in one row
-  static const QStringList transport{"Return To Start", "Play", "Record", "Cycle", "Previous Marker", "Next Marker", "Undo", "Clear"}; const bool player = id_ == "osg.playback" || id_ == "osg.loopback";
+  static const QStringList transport{"Return To Start", "Play", "Record", "Cycle", "Reverse", "Fade", "Previous Marker", "Next Marker", "Undo", "Clear"}; const bool player = id_ == "osg.playback" || id_ == "osg.loopback";
   for (int i = 0; i < std::min(n, 400); ++i) { const auto p = proc_->paramInfo(i); const QString w = word(QString::fromUtf8(p.name)); const bool grp = !w.isEmpty() && count[w] >= (w.back().isDigit() ? 2 : 3); const QString g = player && transport.contains(QString::fromUtf8(p.name)) ? tr("Transport") : grp ? w : tr("Main"); auto it = std::find_if(groups.begin(), groups.end(), [&](auto& k) { return k.first == g; }); if (it == groups.end()) { groups.push_back({g, {}}); it = groups.end() - 1; } it->second.push_back(p); }
   std::sort(groups[0].second.begin(), groups[0].second.end(), [](auto& a, auto& b) { return transport.indexOf(QString::fromUtf8(a.name)) < transport.indexOf(QString::fromUtf8(b.name)); });
   auto* flow = new QGridLayout; flow->setSpacing(8); int row = 0, col = 0; const bool many = groups.size() > 6;

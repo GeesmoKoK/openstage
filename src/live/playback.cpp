@@ -8,6 +8,7 @@
 #include <thread>
 #include "../../engine/dsp/src/base.h"
 #include "audio_file.h"
+#include "group.h"
 #include "processors.h"
 #include "rt.h"
 #include "sonora/dsp_api.h"
@@ -76,12 +77,9 @@ const float* sincTable() {
   return t.data();
 }
 
-// Members of a group start, stop and jump together. gen counts the commands.
-struct Group { std::atomic<uint32_t> gen{0}; std::atomic<int> play{0}; std::atomic<double> jump{-1}; } gGroups[17];
-
-class Playback : public Base, public dsp::SampleLoadable, public PlaybackApi, public OfflineAware {
+class Playback : public Base, public dsp::SampleLoadable, public PlaybackApi, public OfflineAware, private GroupMember {
  public:
-  enum { PLAY, SYNC, SNAP, CYCLE, CSTART, CEND, FADEIN, FADEOUT, TRANSP, FINE, SPEED, KEEP, FROM, GROUP, VOL, NEXTM, PREVM, GOTO, TOSTART, AUTO, FTEMPO, KEYS };
+  enum { PLAY, SYNC, SNAP, CYCLE, CSTART, CEND, FADEIN, FADEOUT, TRANSP, FINE, SPEED, KEEP, FROM, GROUP, VOL, NEXTM, PREVM, GOTO, TOSTART, AUTO, FTEMPO, KEYS, FADE };
   Playback() {
     add("Play", "", 0, 1, 0, true, 2); add("Sync", "", 0, 1, 1, true, 2);   // starts and stops with the transport
     add("Snap", "", 0, 4, 0, true, 5);                                      // off, beat, bar, cycle, marker
@@ -89,14 +87,16 @@ class Playback : public Base, public dsp::SampleLoadable, public PlaybackApi, pu
     add("Fade In", "s", 0, 20, 0); add("Fade Out", "s", 0, 20, 0);
     add("Transpose", "st", -24, 24, 0, true, 49); add("Fine", "ct", -100, 100, 0); add("Speed", "%", 25, 200, 100);
     add("Keep Pitch", "", 0, 1, 1, true, 2); add("Play From", "", 0, 2, 0, true, 3);  // start, where it stopped, current marker
-    add("Group", "", 0, 16, 0, true, 17); add("Volume", "dB", -60, 12, 0);
+    add("Group", "", 0, 26, 0, true, 27); add("Volume", "dB", -60, 12, 0);
     add("Next Marker", "", 0, 1, 0, true, 2); add("Previous Marker", "", 0, 1, 0, true, 2); add("Go To Marker", "", 0, 99, 0, true, 100);
     add("Return To Start", "", 0, 1, 0, true, 2); add("Play On Select", "", 0, 1, 0, true, 2);
     add("File Tempo", "bpm", 0, 400, 0);                                    // > 0: speed follows the concert's tempo
     add("Keys", "", 0, 2, 0, true, 3);                                      // off, any key plays while held, keys from C1 (36) jump to markers
+    add("Fade", "", 0, 1, 0, true, 2);                                      // down to silence in the time of Fade Out, then stop; off again brings it back
     sincTable();
   }
   ~Playback() override {
+    leave();
     quit_ = true; if (th_.joinable()) th_.join();
     delete cur_.load(); delete marks_.load();
   }
@@ -107,10 +107,10 @@ class Playback : public Base, public dsp::SampleLoadable, public PlaybackApi, pu
   }
   void reset() override { on_ = false; gain_ = 0; pend_ = 0; lastSample_ = -1; tsOn_ = false; }
   void setParam(int id, float v) override {
-    if (loading_ && (id == PLAY || momentary(id))) return;   // settings that come back do not start or move anything
+    if (loading_ && (id == PLAY || id == FADE || momentary(id))) return;   // settings that come back do not start or move anything
     const float old = getParam(id); Base::setParam(id, v);
-    auto& g = gGroups[pi(GROUP)]; const bool grouped = pi(GROUP) > 0;
-    if (id == PLAY && grouped) { g.play = pb(PLAY); g.jump = -1; ++g.gen; }
+    if (id == GROUP) group_ = pi(GROUP);
+    if (!loading_) { if (id == PLAY) tell(Play, pb(PLAY)); if (id == CYCLE && v != old) tell(Cycle, pb(CYCLE)); if (id == FADE && v != old) tell(Fade, pb(FADE)); if (v >= 0.5f && (id == NEXTM || id == PREVM)) tell(Step, id == NEXTM ? 1 : -1); }
     if (id == PLAY) play_.store(pb(PLAY) ? 1 : 2);
     if (id == GOTO && v != old) jumpTo(pi(GOTO));
     if (v >= 0.5f && momentary(id)) { Base::setParam(id, 0); if (id == NEXTM) step_ += 1; if (id == PREVM) step_ -= 1; if (id == TOSTART) locate(start()); }   // springs back: every press counts
@@ -152,7 +152,7 @@ class Playback : public Base, public dsp::SampleLoadable, public PlaybackApi, pu
   std::string filePath() const override { std::lock_guard<std::mutex> l(mx_); auto* f = cur_.load(); return f ? f->path : std::string(); }
   void locate(double s) override {
     seek_.store(std::max(0.0, s));
-    if (pi(GROUP)) { auto& g = gGroups[pi(GROUP)]; g.jump = s; ++g.gen; }
+    tell(Jump, s);
   }
 
   void process(AudioBuf& a, const AudioBuf*, const MidiBuf& in, MidiBuf&, const TransportInfo& t) override {
@@ -162,15 +162,16 @@ class Playback : public Base, public dsp::SampleLoadable, public PlaybackApi, pu
     seq_.fetch_add(1);  // odd: the file and its chunks are in use
     struct Leave { std::atomic<uint32_t>& s; ~Leave() { s.fetch_add(1); } } leave{seq_};
     File* f = cur_.load(); mk_ = marks_.load();
-    auto& g = gGroups[pi(GROUP)];
     const bool fresh = t.samplePos != lastSample_; lastSample_ = t.samplePos + N;
     if (fresh) {  // back after a patch change
-      gen_ = g.gen; wasPlaying_ = t.playing && !pb(SYNC);
+      gPlay_ = 0; gJump_ = -1; gStep_ = 0; wasPlaying_ = t.playing && !pb(SYNC);
       if (pb(AUTO)) on(true);
       else if (on_ && !pb(PLAY)) on_ = false;
     }
     if (!f || !f->frames) return;
-    if (const uint32_t n = g.gen; pi(GROUP) && n != gen_) { gen_ = n; const double j = g.jump; if (j >= 0) seek_.store(j); else play_.store(g.play ? 1 : 2); }
+    if (int c = gPlay_.exchange(0)) { play_ = c; Base::setParam(PLAY, c == 1); }
+    if (double j = gJump_.exchange(-1); j >= 0) seek_ = j;
+    if (int s = gStep_.exchange(0)) step_ += s;
     cycle(*f);
     if (int c = play_.exchange(0)) on(c == 1);
     if (pb(SYNC) && t.playing != wasPlaying_) { on(t.playing); if (t.playing) Base::setParam(PLAY, 1); else Base::setParam(PLAY, 0); }
@@ -193,6 +194,10 @@ class Playback : public Base, public dsp::SampleLoadable, public PlaybackApi, pu
   }
 
  private:
+  void told(What w, double v) override {   // from a member of the group
+    if (w == Play) { gPlay_ = v > 0 ? 1 : 2; if (v <= 0) Base::setParam(PLAY, 0); }
+    else if (w == Jump) gJump_ = v; else if (w == Step) gStep_ += (int)v; else if (w == Cycle) Base::setParam(CYCLE, (float)v); else if (w == Fade) Base::setParam(FADE, (float)v);
+  }
   double start() const { return pb(CYCLE) ? p(CSTART) : 0; }
   void on(bool v) { pend_ = (pend_ & 4) | (v ? 1 : 2); }
   void jumpTo(int m) { std::lock_guard<std::mutex> l(mx_); const auto& k = *marks_.load(); if ((size_t)m < k.size()) locate(k[(size_t)m].second); }
@@ -264,7 +269,7 @@ class Playback : public Base, public dsp::SampleLoadable, public PlaybackApi, pu
   void commit(const File& f) {
     const int w = pend_; pend_ = 0;
     if (w & 2) { if (on_) stopping_ = true; }
-    if (w & 1) { if (!on_ && pi(FROM) != 1) { double to = start(); if (pi(FROM) == 2) for (auto& m : *mk_) if (m.second * f.rate <= pos_ + 0.5) to = m.second; pos_ = to * f.rate; } if (on_ && !stopping_) { if (w & 4) jumpFade(f); return; } on_ = true; stopping_ = false; gain_ = 0; tsOn_ = false; }
+    if (w & 1) { if (!on_ && pi(FROM) != 1) { double to = start(); if (pi(FROM) == 2) for (auto& m : *mk_) if (m.second * f.rate <= pos_ + 0.5) to = m.second; pos_ = to * f.rate; } if (on_ && !stopping_) { if (w & 4) jumpFade(f); return; } on_ = true; stopping_ = false; gain_ = 0; tsOn_ = false; slow_ = false; Base::setParam(FADE, 0); }
     if (w & 4) { if (on_ && !(w & 1)) jumpFade(f); else { pos_ = std::min(jump_ * f.rate, (double)f.frames); tsOn_ = false; } }
   }
   void jumpFade(const File& f) { oldPos_ = head(f); xf_ = kXf; pos_ = std::min(jump_ * f.rate, (double)f.frames); tsOn_ = false; }
@@ -299,7 +304,8 @@ class Playback : public Base, public dsp::SampleLoadable, public PlaybackApi, pu
     if (!on_ || a.nch < 1) return;
     if (offline_) for (int64_t c = (int64_t)head(f) / kChunk, k = std::max<int64_t>(0, c); k <= c + 1; ++k) wait(f, k);
     if (offline_ && cyc_) wait(f, (int64_t)cs_ / kChunk);
-    const float vol = dsp::dB2lin(p(VOL)), up = 1.f / (float)std::max(48.0, p(FADEIN) * sr_), down = 1.f / (float)std::max(192.0, p(FADEOUT) * sr_);
+    const float vol = dsp::dB2lin(p(VOL)), up = 1.f / (float)std::max(48.0, p(FADEIN) * sr_), down = 1.f / (float)std::max(192.0, p(FADEOUT) * sr_), fd = p(FADEOUT) > 0 ? down : 1.f / (float)(4 * sr_);
+    const bool fade = pb(FADE); slow_ |= fade;
     const double base = f.rate / sr_, sp = std::clamp(speed(bpm), 0.05, 8.0), semis = p(TRANSP) + p(FINE) * 0.01;
     const bool keep = pb(KEEP) && std::fabs(sp - 1) > 1e-6, stretch = keep || semis != 0;
     for (int i = from; i < to;) {
@@ -323,11 +329,12 @@ class Playback : public Base, public dsp::SampleLoadable, public PlaybackApi, pu
       const bool ended = !cyc_ && head(f) >= (double)f.frames;
       for (int k = 0; k < n; ++k) {
         if (xf_ > 0) { float o[2]; frame(f, oldPos_, base * sp, o); oldPos_ += base * sp; const float w = (float)xf_-- / kXf; l[k] += (o[0] - l[k]) * w; r[k] += (o[1] - r[k]) * w; }
-        gain_ = stopping_ ? std::max(0.f, gain_ - down) : std::min(1.f, gain_ + up);
+        gain_ = stopping_ ? std::max(0.f, gain_ - down) : fade ? std::max(0.f, gain_ - fd) : std::min(1.f, gain_ + (slow_ ? fd : up));
         l[k] *= gain_ * vol; r[k] *= gain_ * vol;
       }
       i += n;
-      if ((stopping_ && gain_ <= 0) || ended) { if (ended) pos_ = 0, tsOn_ = false; else leaveStretch(f); Base::setParam(PLAY, 0); on_ = stopping_ = false; for (int c = 0; c < a.nch; ++c) std::fill(a.ch[c] + i, a.ch[c] + to, 0.f); return; }
+      if (!fade && gain_ >= 1) slow_ = false;
+      if (((stopping_ || fade) && gain_ <= 0) || ended) { Base::setParam(FADE, 0); slow_ = false; if (ended) pos_ = 0, tsOn_ = false; else leaveStretch(f); Base::setParam(PLAY, 0); on_ = stopping_ = false; for (int c = 0; c < a.nch; ++c) std::fill(a.ch[c] + i, a.ch[c] + to, 0.f); return; }
     }
   }
 
@@ -370,11 +377,11 @@ class Playback : public Base, public dsp::SampleLoadable, public PlaybackApi, pu
   std::atomic<File*> cur_{nullptr}; std::atomic<const Markers*> marks_{new Markers()}; std::optional<std::pair<std::string, Markers>> own_; std::atomic<bool> loading_{false}; mutable std::mutex mx_;  // mx_: worker and control thread only
   std::thread th_; std::atomic<bool> quit_{false}, offline_{false}, running_{false};
   mutable std::atomic<uint32_t> seq_{0}; mutable std::atomic<int64_t> want_{-1};
-  std::atomic<double> shown_{0}, seek_{-1}; std::atomic<int> play_{0}, step_{0};
+  std::atomic<double> shown_{0}, seek_{-1}; std::atomic<int> play_{0}, step_{0}, gPlay_{0}, gStep_{0}; std::atomic<double> gJump_{-1};  // g: from the group; dropped while the patch does not sound
   std::unique_ptr<TimeStretcher> ts_; std::vector<float> src_[4];
   // audio thread
-  double pos_ = 0, oldPos_ = 0, jump_ = 0, ahead_ = 0, lastSample_ = -1; int xf_ = 0, pend_ = 0 /* 1 play 2 stop 4 jump */, keys_ = 0; uint32_t gen_ = 0;
-  const Markers *mk_ = nullptr, *section_ = nullptr; double cs_ = 0, ce_ = 0; bool cyc_ = false;  // cycle: from, to in frames
+  double pos_ = 0, oldPos_ = 0, jump_ = 0, ahead_ = 0, lastSample_ = -1; int xf_ = 0, pend_ = 0 /* 1 play 2 stop 4 jump */, keys_ = 0;
+  const Markers *mk_ = nullptr, *section_ = nullptr; double cs_ = 0, ce_ = 0; bool cyc_ = false, slow_ = false;  // cycle: from, to in frames; slow: coming back from a fade
   bool on_ = false, stopping_ = false, wasPlaying_ = false, tsOn_ = false; float gain_ = 0;
 };
 }  // namespace
