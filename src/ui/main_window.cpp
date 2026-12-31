@@ -192,6 +192,8 @@ bool MainWindow::typeNotes(QKeyEvent* k) {
   return true;
 }
 bool MainWindow::eventFilter(QObject* o, QEvent* e) {
+  // Names come from files of other people: a label or tool tip is markup only where the program says so.
+  if (e->type() == QEvent::Polish) if (auto* l = qobject_cast<QLabel*>(o); l && l->textFormat() == Qt::AutoText) l->setTextFormat(Qt::PlainText);
   if (const auto t = e->type(); (t == QEvent::KeyPress || t == QEvent::KeyRelease || t == QEvent::ShortcutOverride) && o->isWidgetType() && action("musicalTyping")->isChecked()) {
     auto text = [](QWidget* f) { return f && (f->inherits("QLineEdit") || f->inherits("QAbstractSpinBox") || f->inherits("QPlainTextEdit") || f->inherits("QTextEdit") || f->inherits("QKeySequenceEdit") || f->inherits("QMenu") || f->window()->inherits("QDialog")); }; const bool writes = text(static_cast<QWidget*>(o)) || text(QApplication::focusWidget()) || (o == stage && patches->naming());
     if ((!writes || t == QEvent::KeyRelease) && typeNotes(static_cast<QKeyEvent*>(e))) { e->accept(); return true; }
