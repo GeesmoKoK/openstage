@@ -151,6 +151,10 @@ struct CtlState {
   std::string uid; std::atomic<float> value{0}, hw{-1}; std::atomic<bool> picked{true}, fromHw{false};
   float reported = -1;               // control thread
 };
+// Has a place of its own in the concert, so that saving can keep it. A player that runs is no setting.
+inline bool keepable(const Mapping& m, const std::string& plugin) {
+  return m.kind == Mapping::Plugin ? plugin != "osg.playback" && plugin != "osg.loopback" : m.kind != Mapping::DoAction && (m.param <= StripParam::Solo || m.param == StripParam::SendLevel);
+}
 inline bool noSuchSend(const Mapping& m) { return (m.kind == Mapping::Strip || m.kind == Mapping::AllStrips) && m.param == StripParam::SendLevel && (m.index < 0 || m.index >= kSends); }
 struct GMap {
   Mapping m; std::shared_ptr<StripState> st; std::shared_ptr<Inst> i; float lo = 0, hi = 1; int steps = 0;
@@ -197,7 +201,7 @@ struct LiveEngine::Impl : AudioCallback {
   double sr = 48000; int maxBlock = 512; bool offline = false;    // change only while nothing renders
 
   // ================================================================ control thread
-  ConcertDoc* doc = nullptr; std::string cur, pend; LiveSettings set; std::string tempoFrom;
+  ConcertDoc* doc = nullptr; std::string cur, pend; LiveSettings set; std::string tempoFrom, rootTempo; std::atomic<bool> moved{false};
   std::unique_ptr<Graph> graph; std::vector<std::unique_ptr<Graph>> retired; std::vector<std::shared_ptr<StripState>> toReset;
   std::map<std::string, std::shared_ptr<StripState>> states; std::map<std::string, std::shared_ptr<CtlState>> ctls;
   std::map<int, int> busIds; std::vector<std::shared_ptr<Bus>> buses;
@@ -458,8 +462,12 @@ struct LiveEngine::Impl : AudioCallback {
     build(killOld); applyTempo(); neighbours();
   }
   void applyTempo() {
-    Node *t = nullptr, *s = nullptr; for (auto* n : path()) { if (n->hasTempo) t = n; if (n->hasSignature) s = n; }
-    if (t) { const std::string key = t->uid + std::to_string(t->tempo); if (key != tempoFrom) { tempoFrom = key; api.setTempo(t->tempo); } }
+    // The concert's tempo counts when it is opened or edited, that of a set or patch when it is reached. Otherwise the tempo stays.
+    if (!doc) { tempoFrom.clear(); rootTempo.clear(); }
+    const auto p = path(); Node *t = nullptr, *s = nullptr; for (auto* n : p) { if (n->hasTempo) t = n; if (n->hasSignature) s = n; }
+    auto key = [](const Node& n) { return n.uid + std::to_string(n.tempo); }; const std::string base = !p.empty() && p[0]->hasTempo ? key(*p[0]) : std::string(); const bool fresh = !p.empty() && base != rootTempo; if (!p.empty()) rootTempo = base;
+    if (t && t != p[0]) { if (key(*t) != tempoFrom) { tempoFrom = key(*t); api.setTempo(t->tempo); } }
+    else { tempoFrom.clear(); if (t && fresh) api.setTempo(t->tempo); }
     if (s) { sigNum = std::clamp(s->sigNum, 1, 99); sigDen = std::clamp(s->sigDen, 1, 64); }
   }
   void neighbours() {
@@ -584,6 +592,7 @@ struct LiveEngine::Impl : AudioCallback {
   void apply(const GControl& c, float x, float vel, bool press, bool audio, int64_t t) {
     for (auto& m : c.maps) {
       if (m.m.step && !press) continue;
+      if (keepable(m.m, m.i ? m.i->id : std::string())) moved = true;
       if (m.m.kind != Mapping::DoAction && m.m.step) { setNorm(m, stepped(m, getNorm(m), unitOf(m)), audio); continue; }
       if (m.m.kind != Mapping::DoAction) { setNorm(m, m.norm(m.m.useVelocity ? x * vel : x), audio); continue; }
       const Action a = m.m.action; float v = 1;
@@ -1280,6 +1289,36 @@ void LiveEngine::resetControl(const std::string& uid) {
     else if (m.m.param == StripParam::Volume) m.st->gain = m.st->mGain; else if (m.m.param == StripParam::Pan) m.st->pan = m.st->mPan;
   }
   c->st->fromHw = false; c->st->picked = false;
+}
+bool LiveEngine::takeMoved() { return d->moved.exchange(false); }
+void LiveEngine::keepValues() {
+  if (!d->doc || !d->doc->root || d->compare) return;
+  auto keep = [&](const Mapping& m) {
+    if (m.kind == Mapping::AllStrips || noSuchSend(m)) return;
+    auto* s = findStrip(*d->doc->root, m.strip); auto st = d->states.find(m.strip); if (!s || st == d->states.end()) return;
+    StripState& x = *st->second;
+    if (m.kind == Mapping::Strip) switch (m.param) {
+      case StripParam::Volume: if (x.gain != x.mGain) s->gain = x.gain; return;
+      case StripParam::Pan: if (x.pan != x.mPan) s->pan = x.pan; return;
+      case StripParam::Mute: s->mute = x.mute; return;
+      case StripParam::Solo: s->solo = x.solo; return;
+      case StripParam::SendLevel: if ((size_t)m.index < s->sends.size() && !s->sends[(size_t)m.index].mute) s->sends[(size_t)m.index].level = x.send[m.index]; return;
+      default: return;
+    }
+    if (m.kind != Mapping::Plugin) return;
+    auto in = d->instOf(m.strip, m.slot); if (!in || !keepable(m, in->id)) return;
+    if (m.slot == -1 && !s->aliasOf.empty()) s = findStrip(*d->doc->root, s->aliasOf);
+    if (!s) return;
+    Slot* sl = m.slot == -1 ? &s->instrument : m.slot >= 100 ? (size_t)(m.slot - 100) < s->midiFx.size() ? &s->midiFx[(size_t)m.slot - 100] : nullptr : m.slot >= 0 && (size_t)m.slot < s->audioFx.size() ? &s->audioFx[(size_t)m.slot] : nullptr;
+    if (!sl || sl->id != in->id) return;
+    if (m.paramId == kBypass) { sl->bypass = in->bypass; return; }
+    if (sl->id.rfind("vst3:", 0) == 0) return;   // hosted plug-ins keep all of it in their state
+    ParamInfo pi{}; if (Impl::info(*in->p, m.paramId, pi)) if (const float v = in->p->getParam(m.paramId); sl->params.count(m.paramId) ? sl->params[m.paramId] != v : v != pi.def) sl->params[m.paramId] = v;
+  };
+  std::function<void(Node&)> walk = [&](Node& n) { for (auto& [_, v] : n.mappings) for (auto& m : v) keep(m); for (auto& c : n.children) walk(*c); };
+  if (d->set.onPatch == OnPatch::Keep) walk(*d->doc->root);   // every patch that was changed
+  else { const auto p = d->path(); if (!p.empty()) for (auto& c : effectiveLayout(p).controls) if (auto* v = effectiveMappings(p, c.uid)) for (auto& m : *v) keep(m); }
+  changed();   // the engine takes them as asked for: nothing moves
 }
 void LiveEngine::saveControls() {
   const auto p = d->path(); if (p.empty()) return;

@@ -298,7 +298,7 @@ static void controls() {
 
 static void clocks() {
   Rig r; auto& p = Rig::node(*r.setA, Node::Patch, "p"); auto& s = Rig::strip(p, StripType::Instrument, "s"); r.go("p"); p.hasTempo = true; p.tempo = 90; Rig::node(*r.setA, Node::Patch, "q"); r.e.selectPatch("q"); r.e.setTempo(130);
-  r.e.selectPatch("p"); CHECK(r.e.tempo() == 90, "patch tempo"); r.e.selectPatch("q"); CHECK(r.e.tempo() == 120, "the concert's again");
+  r.e.selectPatch("p"); CHECK(r.e.tempo() == 90, "patch tempo"); r.e.selectPatch("q"); CHECK(r.e.tempo() == 90, "stays where the patch does not ask"); r.e.setTempo(101); r.e.selectPatch("p"); CHECK(r.e.tempo() == 90, "asked again"); r.e.selectPatch("q"); r.root.hasTempo = true; r.root.tempo = 77; r.e.changed(); CHECK(r.e.tempo() == 77, "the concert's when edited"); r.e.setTempo(120);
   r.e.perform(Action::Play); r.run(1); CHECK(r.e.playing() && std::fabs(r.e.beats() - 2) < 0.01, "beats %f", r.e.beats()); r.e.perform(Action::Stop); r.run(0.01); CHECK(!r.e.playing(), "stop");
   // metronome: accents on the bar, at the right moments
   r.d->metronome.gain = 1; r.d->metronome.division = false; r.e.changed(); r.run(0.5); r.e.perform(Action::Metronome); r.e.perform(Action::Play); r.clear(); r.run(2.2);

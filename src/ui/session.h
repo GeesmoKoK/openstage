@@ -31,7 +31,7 @@ class Session : public QObject {
   bool save(const QString& path, QString* error);     // "" = where it is
   QString path() const { return q(doc_->path); }
   QString title() const;
-  bool dirty() const { return int(undo_.size()) != savedDepth_; }
+  bool dirty() const { return moved_ || int(undo_.size()) != savedDepth_; }
   QStringList recent() const;
   void autosave();
   struct Recovery { QString file, original; };
@@ -110,7 +110,7 @@ class Session : public QObject {
   QTimer tick_, auto_, ports_;
   std::unique_ptr<sonora::IMidiDriver> midi_;
   QStringList inputs_, outputs_;
-  bool autosaved_ = false, audioWanted_ = false; QString audioProblem_; qint64 audioRetry_ = 0;
+  bool moved_ = false, autosaved_ = false, audioWanted_ = false; QString audioProblem_; qint64 audioRetry_ = 0;
   void watchAudio();
 };
 

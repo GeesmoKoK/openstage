@@ -33,7 +33,7 @@ Session::Session(QObject* parent) : QObject(parent) {
   };
   engine.onUiAction = [this](Action a, float v) { emit uiAction(int(a), v); };
   engine.midiOut = [this](const std::string& port, const uint8_t* d, size_t n) { if (midi_) midi_->send("out:" + port, d, n, 0); };
-  connect(&tick_, &QTimer::timeout, this, [this] { engine.poll(); watchAudio(); emit tick(); });
+  connect(&tick_, &QTimer::timeout, this, [this] { engine.poll(); watchAudio(); if (engine.takeMoved() && !moved_) { moved_ = true; emit fileChanged(); } emit tick(); });
   tick_.start(33);
   connect(&auto_, &QTimer::timeout, this, [this] { if (!onStage) autosave(); });
   auto_.start(60000);
@@ -50,7 +50,7 @@ Session::~Session() {
 void Session::adopt(std::unique_ptr<ConcertDoc> d, bool asSaved) {
   engine.setConcert(nullptr);
   doc_ = std::move(d);
-  undo_.clear(); redo_.clear(); savedDepth_ = asSaved ? 0 : -1;
+  undo_.clear(); redo_.clear(); savedDepth_ = asSaved ? 0 : -1; engine.takeMoved(); moved_ = false;
   controls_.clear(); strip_.clear(); focus_ = OnNode;
   engine.setConcert(doc_.get());
   const auto ps = patches(root());
@@ -73,11 +73,11 @@ bool Session::save(const QString& to, QString* error) {
   QString p = to.isEmpty() ? path() : to;
   if (p.isEmpty()) { if (error) *error = tr("The concert has no file yet."); return false; }
   if (!p.endsWith(".concert")) p += ".concert";
-  captureStates();
+  captureStates(); engine.keepValues();
   if (p != path() || root().name == "Untitled Concert") root().name = QFileInfo(p).completeBaseName().toStdString();
   std::string err;
   if (!writeConcert(*doc_, p.toStdString(), &err)) { if (error) *error = err.empty() ? tr("The concert could not be written.") : q(err); return false; }
-  doc_->path = p.toStdString(); savedDepth_ = int(undo_.size());
+  doc_->path = p.toStdString(); savedDepth_ = int(undo_.size()); engine.takeMoved(); moved_ = false;
   if (!undo_.empty()) undo_.back().key.clear();         // later edits start a new step
   addRecent(p); if (autosaved_) discardRecovery();
   emit fileChanged(); emit tweaked();
@@ -97,7 +97,7 @@ void Session::addRecent(const QString& p) {
 static QString autosavePath() { return dataDir("autosave") + "/session.concert"; }
 void Session::autosave() {
   if (!dirty()) return;
-  captureStates();
+  captureStates(); engine.keepValues();
   std::string err;
   if (writeConcert(*doc_, autosavePath().toStdString(), &err)) { QSettings().setValue("autosave/original", path()); autosaved_ = true; }
 }

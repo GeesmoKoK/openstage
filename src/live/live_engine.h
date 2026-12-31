@@ -57,6 +57,8 @@ class LiveEngine {
   std::string controlText(const std::string& control) const;                     // value as text ("-6.0 dB", patch name...)
   std::string controlTarget(const std::string& control) const;                   // parameter name
   void resetControl(const std::string& control);                                 // to the saved value
+  bool takeMoved();                                                              // a mapped control changed something since the last call
+  void keepValues();                                                             // what mapped controls changed -> concert, before saving
   void saveControls();                                                           // current values -> Mapping::saved
   void perform(Action, float value = 1);                                         // on/off actions: > 0 switches over, 0 = off
   // Learn: the next hardware message, instead of being played. Called from poll().

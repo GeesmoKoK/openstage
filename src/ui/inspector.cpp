@@ -176,7 +176,8 @@ void Inspector::stripPages() {
     { Form<Strip> f(s_, formColumn(page, h, tr("Keys")), key, get); f.note(tr("Lowest key"), &Strip::keyLow); f.note(tr("Highest key"), &Strip::keyHigh);
       auto* both = new QWidget; auto* bh = new QHBoxLayout(both); bh->setContentsMargins(0, 0, 0, 0); bh->setSpacing(4); f.put(tr("Learn"), both);
       for (const bool high : {false, true}) { auto* b = new QPushButton(high ? tr("Highest") : tr("Lowest")); b->setObjectName(high ? "learnHigh" : "learnLow"); b->setCheckable(true); b->setWhatsThis(tr("Then play the key on your keyboard.")); bh->addWidget(b); connect(b, &QPushButton::toggled, this, [this, b, high](bool on) { if (on) if (auto* o = b->parentWidget()->findChild<QPushButton*>(high ? "learnLow" : "learnHigh")) o->setChecked(false); learnKey(on ? b : nullptr, high); }); }
-      f.num(tr("Floating split below"), &Strip::floatLow, 0, 12); f.num(tr("Floating split above"), &Strip::floatHigh, 0, 12); if (owner && owner->kind != Node::Patch) f.pick(tr("Where patches overlap"), &Strip::keyOverride, {tr("Play both"), tr("Patch replaces"), tr("Add to the patch")}); }
+      f.num(tr("Floating split below"), &Strip::floatLow, 0, 12); f.num(tr("Floating split above"), &Strip::floatHigh, 0, 12); bool above = false; if (owner) for (auto* n : pathTo(s_.root(), owner->uid)) if (n != owner) for (auto& o : n->strips) above |= o->type == StripType::Instrument || o->type == StripType::External;
+      if (above) f.pick(tr("Keys of a strip above"), &Strip::keyOverride, {tr("Stay with that strip"), tr("Are taken by this one"), tr("Play both")}); }
     { Form<Strip> f(s_, formColumn(page, h, tr("Velocity")), key, get); f.num(tr("Softest"), &Strip::velLow, 1, 127); f.num(tr("Loudest"), &Strip::velHigh, 1, 127); f.num(tr("Offset at the softest"), &Strip::velLowOffset, -127, 127); f.num(tr("Offset at the loudest"), &Strip::velHighOffset, -127, 127); }
     h->addStretch();
   }
