@@ -1,6 +1,8 @@
 #include "inspector.h"
 #include "patch_list.h"
 #include <QFileDialog>
+#include <QFileInfo>
+#include <QMessageBox>
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QPlainTextEdit>
@@ -184,7 +186,14 @@ void Inspector::stripPages() {
     { Form<Strip> f(s_, formColumn(page, h, tr("Velocity")), key, get); f.num(tr("Softest"), &Strip::velLow, 1, 127); f.num(tr("Loudest"), &Strip::velHigh, 1, 127); f.num(tr("Offset at the softest"), &Strip::velLowOffset, -127, 127); f.num(tr("Offset at the loudest"), &Strip::velHighOffset, -127, 127); }
     h->addStretch();
   }
-  if (st.type == StripType::External) { page = columns(tr("MIDI output"), h); Form<Strip> f(s_, formColumn(page, h, tr("External instrument")), key, get); f.choice(tr("Port"), &Strip::midiOut, s_.midiOutputs(), tr("None")); f.pick(tr("Channel"), &Strip::midiOutChannel, channelNames().mid(1), 1); { const int base = counting().programs; auto* pr = new QSpinBox; pr->setRange(base - 1, base + 127); pr->setSpecialValueText(tr("None")); pr->setValue(st.program + base); f.put(tr("Program"), pr); connect(pr, &QSpinBox::valueChanged, pr, f.set<int>(tr("Program"), [base](Strip& x, int v) { x.program = v - base; }, true)); } f.num(tr("Bank, coarse"), &Strip::bankMsb, -1, 127, tr("None")); f.num(tr("Bank, fine"), &Strip::bankLsb, -1, 127, tr("None")); h->addStretch(); }
+  if (st.type == StripType::External) { page = columns(tr("MIDI output"), h); Form<Strip> f(s_, formColumn(page, h, tr("External instrument")), key, get); f.choice(tr("Port"), &Strip::midiOut, s_.midiOutputs(), tr("None")); f.pick(tr("Channel"), &Strip::midiOutChannel, channelNames().mid(1), 1); { const int base = counting().programs; auto* pr = new QSpinBox; pr->setRange(base - 1, base + 127); pr->setSpecialValueText(tr("None")); pr->setValue(st.program + base); f.put(tr("Program"), pr); connect(pr, &QSpinBox::valueChanged, pr, f.set<int>(tr("Program"), [base](Strip& x, int v) { x.program = v - base; }, true)); } f.num(tr("Bank, coarse"), &Strip::bankMsb, -1, 127, tr("None")); f.num(tr("Bank, fine"), &Strip::bankLsb, -1, 127, tr("None"));
+    f.check(tr("Pass system exclusive data"), &Strip::filterSysEx, true);
+    auto* row = new QWidget; auto* rl = new QHBoxLayout(row); rl->setContentsMargins(0, 0, 0, 0); rl->setSpacing(4); auto* pick = new QPushButton(st.midiFile.empty() ? tr("Choose...") : QFileInfo(q(st.midiFile)).fileName()); pick->setObjectName("midiFile"); pick->setToolTip(q(st.midiFile)); pick->setWhatsThis(tr("A MIDI file that goes to the instrument now and each time the patch is chosen.")); rl->addWidget(pick, 1);
+    connect(pick, &QPushButton::clicked, this, [this, id] {
+      const auto p = QFileDialog::getOpenFileName(this, tr("MIDI file"), {}, tr("MIDI files (*.mid *.midi *.smf)")); auto* x = findStrip(s_.root(), id); if (p.isEmpty() || !x) return;
+      s_.edit(tr("Choose a MIDI file"), [&] { x->midiFile = p.toStdString(); }); QString e; if (auto* y = findStrip(s_.root(), id); y && !s_.sendMidiFile(*y, &e)) { auto* m = new QMessageBox(QMessageBox::Warning, tr("MIDI file"), tr("%1 was not sent.\n%2").arg(QFileInfo(p).fileName(), e), QMessageBox::Ok, window()); m->setAttribute(Qt::WA_DeleteOnClose); m->open(); } });
+    if (!st.midiFile.empty()) { auto* no = new QPushButton(tr("None")); no->setObjectName("noMidiFile"); rl->addWidget(no); connect(no, &QPushButton::clicked, this, [this, id] { s_.edit(tr("Remove the MIDI file"), [&] { if (auto* x = findStrip(s_.root(), id)) x->midiFile.clear(); }); }); }
+    f.put(tr("Send MIDI file"), row); h->addStretch(); }
   if (st.type != StripType::Master && st.type != StripType::Metronome) {
     page = columns(tr("Sends"), h); auto* box = new QWidget; auto* g = new QGridLayout(box); g->setSpacing(4); g->setContentsMargins(0, 0, 0, 0); int r = 0;
     for (size_t i = 0; i < st.sends.size(); ++i, ++r) { const auto& sd = st.sends[i]; auto edit = [this, get, i](std::function<void(Send&)> fn, const QString& k) { s_.edit(tr("Change a send"), [&] { auto* x = get(); if (x && i < x->sends.size()) fn(x->sends[i]); }, k.isEmpty() ? k : QString("send:%1:%2").arg(i).arg(k)); };

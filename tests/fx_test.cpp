@@ -13,6 +13,7 @@
 #include "audio_file.h"
 #include "live/live_engine.h"
 #include "live/processors.h"
+#include "live/midi_file.h"
 #include "sonora/dsp_api.h"
 #include "sonora/processor_registry.h"
 using namespace osg;
@@ -138,17 +139,27 @@ static void loopback() {
   q.set("Undo", 1); q.run(0.1); CHECK(std::fabs(b.peaks()[20] - 0.2) < 0.01, "peaks without it: %f", b.peaks()[20]); q.clear(); q.run(1); CHECK(q.amp(1000, 0, 1) < 0.002 && q.amp(500, 0, 1) > 0.19, "undo %f", q.amp(1000, 0, 1)); q.set("Undo", 0); q.run(0.1); q.clear(); q.run(1); CHECK(q.amp(1000, 0, 1) > 0.17, "redo");
   q.set("Speed", 50); q.run(0.1); q.clear(); q.run(1); CHECK(q.amp(250, 0, 1) > 0.18, "half speed"); q.set("Speed", 100); q.set("Reverse", 1); q.run(0.1); q.clear(); q.run(1); CHECK(q.amp(500, 0, 1) > 0.18, "backwards");
   q.set("Mode", 1); q.clear(); tone(q, 700, 1.2); q.set("Record", 1); q.run(1.2); q.set("Record", 0); q.x.clear(); q.run(0.1); q.clear(); q.run(1); CHECK(q.amp(700, 0, 1) > 0.18 && q.amp(500, 0, 1) < 0.01, "replace %f %f", q.amp(700, 0, 1), q.amp(500, 0, 1));
-  q.set("Fade Out", 0.5f); q.set("Play", 0); q.run(0.7); CHECK(b.state() == LoopbackApi::Stopped, "stopped"); q.set("Clear", 1); q.run(0.01); CHECK(b.state() == LoopbackApi::Empty && b.length() == 0, "clear");
+  q.set("Fade Out", 5); q.set("Play", 0); q.run(0.05); CHECK(b.state() == LoopbackApi::Stopped, "stops at once");
+  { q.set("Mode", 0); q.set("Reverse", 0); q.set("Play From", 2); q.set("Play", 1); q.run(0.05); const double len = b.length(), at = b.position(); q.set("Play", 0); q.run(0.3); q.t += 48000; q.run(0.2); q.set("Play", 1); q.run(0.4); const double want = std::fmod(at + 1.9, len); CHECK(std::fabs(b.position() - want) < 0.02, "as if never stopped: %f, not %f", b.position(), want); q.set("Play", 0); q.run(0.05); }
+  CHECK(std::fabs(a.barSeconds() - 2) < 1e-6 && b.barSeconds() == 2, "bars"); q.set("Sync", 0); q.run(0.01); CHECK(b.barSeconds() == 0, "no bars without Sync"); q.set("Sync", 1); r.run(0.3); r.set("Play", 0); r.run(0.05); CHECK(a.state() == LoopbackApi::Stopped, "does not wait for the bar"); q.set("Clear", 1); q.run(0.01); CHECK(b.state() == LoopbackApi::Empty && b.length() == 0, "clear");
   { QTemporaryDir d; const auto f = d.filePath("l.wav").toStdString(); std::string e; Rig u("osg.loopback"); auto& l = dynamic_cast<LoopbackApi&>(*u.p); CHECK(!saveLoop(l, f, 24, &e) && !e.empty(), "nothing to export"); std::vector<float> x(48000); for (size_t i = 0; i < x.size(); ++i) x[i] = 0.5f * std::sin(0.05f * (float)(i / 2)); l.setAudio(x); CHECK(l.state() == LoopbackApi::Stopped && std::fabs(l.length() - 24000 / l.rate()) < 1e-6, "loop put in"); CHECK(saveLoop(l, f, 32, &e), "export: %s", e.c_str());
     Rig v("osg.loopback"); auto& m = dynamic_cast<LoopbackApi&>(*v.p); CHECK(loadLoop(m, f, &e), "import: %s", e.c_str()); const auto y = m.audio(); float worst = y.size() == x.size() ? 0 : 1; for (size_t i = 0; i < std::min(x.size(), y.size()); ++i) worst = std::max(worst, std::fabs(x[i] - y[i])); CHECK(worst < 1e-3f, "the same loop, off by %g", worst); CHECK(!loadLoop(m, f + "x", &e), "no such file"); { const auto g = d.filePath("long.wav").toStdString(); sonora::WriterSpec w; w.sampleRate = 8000; w.channels = 1; w.bits = 16; auto o = sonora::createAudioWriter(g, w, &e); std::vector<float> z(8000 * 181); CHECK(o && o->write(z.data(), z.size()) && o->close() && !loadLoop(m, g, &e) && e.find("three minutes") != std::string::npos && m.length() < 1, "too long: %s", e.c_str()); } v.set("Monitor", 0); v.x.clear(); v.set("Play", 1); v.run(0.2); CHECK(m.state() == LoopbackApi::Playing, "plays it");
     auto away = [&] { v.t += 48000; }; v.set("On Select", 2); v.set("Play", 0); v.run(0.2); away(); v.run(0.1); CHECK(m.state() == LoopbackApi::Playing && v.get("Play") == 1, "plays when chosen"); v.set("On Select", 1); v.run(0.1); CHECK(m.state() == LoopbackApi::Playing, "only when chosen"); away(); v.run(0.1); CHECK(m.state() == LoopbackApi::Empty, "clears when chosen");
     loadLoop(m, f, &e); v.set("On Select", 0); v.set("Sync", 0); v.set("On Clock Start", 4); v.run(0.1); CHECK(m.length() > 0, "waits for the clock"); v.play(true); v.run(0.1); CHECK(m.state() == LoopbackApi::Recording, "clears and records with the clock"); }
 }
 
+static void midiFiles() {
+  std::vector<uint8_t> f{'M','T','h','d',0,0,0,6,0,1,0,2,0,96,  'M','T','r','k',0,0,0,18, 0,0xFF,0x51,3,0x07,0xA1,0x20, 96,0xFF,0x51,3,0x0F,0x42,0x40, 0,0xFF,0x2F,0,
+    'M','T','r','k',0,0,0,22, 0,0xF0,3,1,2,0xF7, 96,0x90,60,100, 96,60,0, 0,0xF0,1,5, 0,0xF7,1,0xF7, 0};
+  std::vector<TimedMidi> v; CHECK(parseMidiFile(f.data(), f.size(), v) && v.size() == 4, "%zu messages", v.size()); if (v.size() != 4) return;
+  CHECK((v[0].data == std::vector<uint8_t>{0xF0, 1, 2, 0xF7}) && v[0].ms == 0 && v[1].ms == 500 && v[2].ms == 1500 && (v[2].data == std::vector<uint8_t>{0x90, 60, 0}) && (v[3].data == std::vector<uint8_t>{0xF0, 5, 0xF7}), "times %f %f", v[1].ms, v[2].ms);
+  for (size_t n = 0; n < f.size(); ++n) { std::vector<uint8_t> cut(f.begin(), f.begin() + (long)n); parseMidiFile(cut.data(), cut.size(), v); } unsigned x = 1; for (int k = 0; k < 20000; ++k) { auto g = f; for (int i = 0; i < 4; ++i) { x = x * 1103515245 + 12345; g[14 + (x >> 8) % (g.size() - 14)] = uint8_t(x >> 20); } parseMidiFile(g.data(), g.size(), v); }
+}
+
 int main(int argc, char** argv) {
   QCoreApplication app(argc, argv); LiveEngine keepsTheRegistry; const auto dir = std::filesystem::temp_directory_path() / ("openstage-fx-" + newUid()); std::filesystem::create_directories(dir);
   int n = 0; for (auto& d : sonora::ProcessorRegistry::list()) n += d.id.rfind("osg.", 0) == 0; CHECK(n == 10, "%d processors", n);
   std::setvbuf(stdout, nullptr, _IONBF, 0);   // what was reached stays in the log when the test is stopped
-  std::puts("midi effects"); midiFx(); std::puts("script"); script(); std::puts("playback"); playback(dir); std::puts("loopback"); loopback();
+  std::puts("midi effects"); midiFx(); std::puts("script"); script(); std::puts("playback"); playback(dir); std::puts("loopback"); loopback(); midiFiles();
   std::filesystem::remove_all(dir); std::puts(fails ? "fx FAILED" : "fx ok"); return fails != 0;
 }

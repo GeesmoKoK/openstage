@@ -110,7 +110,7 @@ static void decodeStrip(const Value& c, const Cst* cst, Strip& s, Context& cx) {
     s.sends.push_back(d);
   }
   s.filterBend = yes("Channel_filterPitchBend"); s.filterMod = yes("Channel_filterModulation"); s.filterSustain = yes("Channel_filterSustainPedal");
-  s.filterExpression = yes("Channel_filterExpression"); s.filterTouch = yes("Channel_filterAftertouch"); s.ignoreTuning = yes("Channel_filterHermodeTuning");
+  s.filterExpression = yes("Channel_filterExpression"); s.filterTouch = yes("Channel_filterAftertouch"); s.ignoreTuning = yes("Channel_filterHermodeTuning"); s.filterSysEx = yes("Channel_filterSysEx", true);
   Curve graph; Archive a;
   if (const Value& g = c["Channel_transformGraphControlPoints"]; g.type == Value::Data && a.load(g.bytes()))
     for (auto* p : a.list(a.top("root"))) if (graph.size() < 128) graph.emplace_back((float)a.get(*p, "x").num(), (float)a.get(*p, "y").num());
@@ -178,7 +178,7 @@ static void encodeStrip(const Strip& s, int number, const std::string& file, Val
     c.at("Channel_sends") = std::move(list);
   }
   flag("filterBend", "Channel_filterPitchBend", s.filterBend); flag("filterMod", "Channel_filterModulation", s.filterMod); flag("filterSustain", "Channel_filterSustainPedal", s.filterSustain);
-  flag("filterExpression", "Channel_filterExpression", s.filterExpression); flag("filterTouch", "Channel_filterAftertouch", s.filterTouch); flag("ignoreTuning", "Channel_filterHermodeTuning", s.ignoreTuning);
+  flag("filterExpression", "Channel_filterExpression", s.filterExpression); flag("filterTouch", "Channel_filterAftertouch", s.filterTouch); flag("ignoreTuning", "Channel_filterHermodeTuning", s.ignoreTuning); flag("filterSysEx", "Channel_filterSysEx", s.filterSysEx);
   if (s.type == StripType::External) {
     if (changed("midiOut")) { Value& p = c.at("Channel_MIDIOutputPort"); p = {{"uniqueIDType", 0}, {"uniqueID", 0}}; if (!s.midiOut.empty()) p.set("name", s.midiOut); }
     if (changed("midiOutChannel")) c.set("Channel_MIDIOutputChannel", s.midiOutChannel);
@@ -407,7 +407,7 @@ static json encStrip(const Strip& s) { json j = enc(s); j.erase("inst"); j.erase
 static void eachFile(Layout& l, const std::function<void(std::string&)>& f) { for (auto& c : l.controls) if (!c.image.empty()) f(c.image); }
 static void eachFile(Node& n, const std::function<void(std::string&)>& f) {
   auto slot = [&](Slot& s) { if (!s.file.empty()) f(s.file); };
-  for (auto& s : n.strips) { slot(s->instrument); for (auto& p : s->midiFx) slot(p); for (auto& p : s->audioFx) slot(p); }
+  for (auto& s : n.strips) { if (!s->midiFile.empty()) f(s->midiFile); slot(s->instrument); for (auto& p : s->midiFx) slot(p); for (auto& p : s->audioFx) slot(p); }
   for (auto& [_, a] : n.attributes) if (!a.image.empty()) f(a.image);
   eachFile(n.layout, f); for (auto& c : n.children) eachFile(*c, f);
 }

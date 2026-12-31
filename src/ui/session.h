@@ -59,6 +59,8 @@ class Session : public QObject {
   void selectControls(const QStringList&);
   Node* layoutOwner();                                // level whose layout is on screen
   Layout& layout() { return layoutOwner()->layout; }
+  bool sendMidiFile(const Strip&, QString* error = nullptr);   // at its own tempo, after what is still being sent
+  void passSysEx(const std::string& port, const std::vector<uint8_t>&);   // to the external strips that let it through
   ScreenControl* control(const QString& uid);
   QString assignHardware(const QString& control, const Assignment&);   // returns the name of another control that hears the same
   // ---- strips ----
@@ -119,6 +121,8 @@ class Session : public QObject {
   std::string node_, strip_; QStringList controls_;
   QTimer tick_, auto_, ports_;
   std::unique_ptr<sonora::IMidiDriver> midi_;
+  struct Due { double at; std::string port; std::vector<uint8_t> data; };
+  std::deque<Due> toSend_; QTimer sender_; QStringList entered_; void sendDue(); void dropSending(); void sendFiles();
   QStringList inputs_, outputs_;
   QStringList nodes_; int askedIn_ = 0, askedOut_ = 0; bool channelsLook_ = true, moved_ = false, audioWanted_ = false; QString autosaved_;   // file of this run, empty = none
   QString audioProblem_; qint64 audioRetry_ = 0;

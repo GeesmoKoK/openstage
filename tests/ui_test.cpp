@@ -257,6 +257,15 @@ static void round13() {
 #endif
   auto* x = r.w.findChild<QToolButton*>("leaveFull"); CHECK(x && !x->isVisible()); if (!x) return; r.act("modeFull"); wait(); CHECK(x->isVisible()); if (qEnvironmentVariableIsSet("SHOTS")) r.w.grab().save(qEnvironmentVariable("SHOTS") + "/r13.png"); x->click(); wait(); CHECK(!x->isVisible() && !s.onStage);
 }
+static void round14() {
+  Rig r("Bare Stage"); auto& s = r.s; QTemporaryDir d; const auto file = d.filePath("set.mid"); { QFile f(file); CHECK(f.open(QIODevice::WriteOnly)); f.write(QByteArray::fromHex("4d54686400000006000000010060" "4d54726b0000000e" "00f0037d01f7" "30903c40" "00ff2f00")); }
+  std::vector<std::vector<uint8_t>> out; s.engine.midiOut = [&](const std::string& p, const uint8_t* b, size_t n) { if (p == "synth") out.emplace_back(b, b + n); };
+  const std::string a = s.node().uid; r.w.strips->addStrips(StripType::External, 1); const auto id = s.strip()->uid; s.edit("port", [&] { auto* x = findStrip(s.root(), id); x->midiOut = "synth"; x->midiFile = file.toStdString(); }); wait();
+  const std::vector<uint8_t> ex{0xF0, 1, 2, 3, 0xF7}; auto has = [&](const std::vector<uint8_t>& m) { return std::count(out.begin(), out.end(), m); }; s.passSysEx("keys", ex); CHECK(!has(ex)); s.edit("pass", [&] { findStrip(s.root(), id)->filterSysEx = false; }); s.passSysEx("keys", ex); CHECK(has(ex) == 1);
+  s.edit("from", [&] { findStrip(s.root(), id)->device = "other"; }); s.passSysEx("keys", ex); CHECK(has(ex) == 1);
+  r.act("newPatch"); wait(); out.clear(); s.selectNode(a); CHECK(until([&] { return has({0x90, 0x3C, 0x40}) == 1; })); CHECK(has({0xF0, 0x7D, 1, 0xF7}) == 1);
+  s.selectStrip(id); wait(); r.w.inspector->openTab("MIDI output"); wait(); auto* b = r.w.inspector->findChild<QPushButton*>("midiFile"); CHECK(b && b->text() == "set.mid"); if (qEnvironmentVariableIsSet("SHOTS")) r.w.inspector->grab().save(qEnvironmentVariable("SHOTS") + "/r14.png"); if (auto* no = r.w.inspector->findChild<QPushButton*>("noMidiFile")) no->click(); CHECK(findStrip(s.root(), id)->midiFile.empty()); s.engine.midiOut = {};
+}
 static void stage() {
   Rig r("Keyboard Rig", true); auto* st = r.w.stage; r.act("modePerform"); CHECK(!r.w.patches->isVisible() && st->isVisible()); const auto kid = r.ctl(ControlType::Keyboard)->uid; const QRectF k = st->screenRect(q(kid)); const QPointF p(k.center().x(), k.bottom() - 8);
   mouse(st, QEvent::MouseButtonPress, p); CHECK(until([&] { return !r.s.engine.heldNotes(kid).empty(); })); float pk[2] = {}; CHECK(until([&] { r.s.engine.masterMeter(pk); return pk[0] > .001f; })); mouse(st, QEvent::MouseButtonRelease, p); CHECK(until([&] { return r.s.engine.heldNotes(kid).empty(); }));
@@ -289,7 +298,7 @@ static void windows() {
   std::map<QString, QString> used; for (auto* a : r.w.shortcuts->actions()) for (auto& k : a->shortcuts()) { auto& o = used[k.toString()]; if (!o.isEmpty()) { ++fails; std::printf("same key: %s %s\n", qPrintable(o), qPrintable(a->objectName())); } o = a->objectName(); } auto* np = r.w.action("newPatch"); CHECK(r.w.shortcuts->assign(np, QKeySequence("Ctrl+J")) && np->shortcut() == QKeySequence("Ctrl+J"));
 }
 int main(int argc, char** argv) {
-  static const std::vector<std::pair<const char*, void (*)()>> groups{{"patches", patchList}, {"round1", round1}, {"round2", round2}, {"round3", round3}, {"round4", round4}, {"round5", round5}, {"round6", round6}, {"round7", round7}, {"round8", round8}, {"round9", round9}, {"round10", round10}, {"round11", round11}, {"round12", round12}, {"round13", round13}, {"stage", stage}, {"layout", layoutMode}, {"strips", strips}, {"inspectors", inspectors}, {"files", files}, {"windows", windows}};
+  static const std::vector<std::pair<const char*, void (*)()>> groups{{"patches", patchList}, {"round1", round1}, {"round2", round2}, {"round3", round3}, {"round4", round4}, {"round5", round5}, {"round6", round6}, {"round7", round7}, {"round8", round8}, {"round9", round9}, {"round10", round10}, {"round11", round11}, {"round12", round12}, {"round13", round13}, {"round14", round14}, {"stage", stage}, {"layout", layoutMode}, {"strips", strips}, {"inspectors", inspectors}, {"files", files}, {"windows", windows}};
   qputenv("QT_QPA_PLATFORM", "offscreen"); QTemporaryDir home; for (auto [k, v] : {std::pair{"XDG_CONFIG_HOME", "/c"}, {"XDG_DATA_HOME", "/d"}}) { QDir().mkpath(home.path() + v); qputenv(k, (home.path() + v).toUtf8()); }
   QApplication app(argc, argv); app.setOrganizationName("OpenStage"); app.setApplicationName(argc > 1 ? QString("OpenStage test ") + argv[1] : QString("OpenStage"));   // the XDG folders above count on Linux only; elsewhere the groups would share settings and recovery
   QSettings::setDefaultFormat(QSettings::IniFormat); if (argc > 1) QSettings().clear(); app.setQuitOnLastWindowClosed(false);

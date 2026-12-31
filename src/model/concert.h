@@ -64,6 +64,7 @@ struct Strip {
   bool volumeCc = true, panCc = true, expressionCc = true;
   // external instrument
   std::string midiOut; int midiOutChannel = 1; int program = -1, bankMsb = -1, bankLsb = -1;
+  bool filterSysEx = true; std::string midiFile;   // sent when the patch is chosen
   // files
   std::string file;                 // .cst name inside the patch
   Bytes rawCst, rawPlist;           // as read; written back with only the known fields changed

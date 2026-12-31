@@ -25,6 +25,7 @@ struct LoopbackApi {                  // osg.loopback
   virtual State state() const = 0;
   virtual double position() const = 0;                                    // seconds in the loop
   virtual double length() const = 0;
+  virtual double barSeconds() const = 0;                                 // 0 = Sync is off
   virtual std::vector<float> peaks() const = 0;                           // of the whole loop, evenly spaced
   virtual double rate() const = 0;
   virtual double takeTempo() = 0;                                        // tempo of a free first take that has just ended, once; else 0

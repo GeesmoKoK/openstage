@@ -10,6 +10,7 @@
 #include "audio/plugin_scanner.h"
 #include "format/concert_file.h"
 #include "library.h"
+#include "live/midi_file.h"
 
 namespace osg::ui {
 
@@ -30,6 +31,7 @@ Session::Session(QObject* parent) : QObject(parent) {
   loadSettings();
   engine.onPatchChanged = [this](const std::string& uid) {
     if (node_ != uid && node().kind == Node::Patch) { node_ = uid; if (focus_ == OnStrip && !strip()) focus_ = OnNode; emit selectionChanged(); }
+    sendFiles();
     emit liveChanged();
   };
   engine.onMidi = [this](const MidiIn& m, bool used) {
@@ -37,6 +39,7 @@ Session::Session(QObject* parent) : QObject(parent) {
     midiLog.push_back({now(), m, used}); ++midiTotal;
     if (midiLog.size() > 5000) midiLog.pop_front();
   };
+  sender_.setSingleShot(true); sender_.setTimerType(Qt::PreciseTimer); connect(&sender_, &QTimer::timeout, this, &Session::sendDue);
   engine.onUiAction = [this](Action a, float v) { emit uiAction(int(a), v); };
   engine.midiOut = [this](const std::string& port, const uint8_t* d, size_t n) { if (midi_) midi_->send("out:" + port, d, n, 0); };
   connect(this, &Session::changed, this, [this] { channelsLook_ = true; });
@@ -47,7 +50,7 @@ Session::Session(QObject* parent) : QObject(parent) {
   adopt(newConcert(), true);
 }
 Session::~Session() {
-  if (midi_) midi_->setInputCallback({});
+  dropSending(); if (midi_) midi_->setInputCallback({});
   midi_.reset();
   engine.closeAudio();
   engine.setConcert(nullptr);
@@ -55,7 +58,7 @@ Session::~Session() {
 
 // ---------------------------------------------------------------- files
 void Session::adopt(std::unique_ptr<ConcertDoc> d, bool asSaved) {
-  engine.setConcert(nullptr);
+  dropSending(); entered_.clear(); engine.setConcert(nullptr);
   doc_ = std::move(d);
   undo_.clear(); redo_.clear(); savedDepth_ = asSaved ? 0 : -1; engine.takeMoved(); moved_ = false;
   controls_.clear(); strip_.clear(); focus_ = OnNode;
@@ -339,12 +342,41 @@ void Session::watchAudio() {
   if (audioProblem_.isEmpty()) { auto* d = engine.driver(); const auto e = d ? d->lastError() : std::string(); audioProblem_ = e.empty() ? tr("The audio device is gone.") : q(e); audioRetry_ = now() + 1000; }
   else if (now() >= audioRetry_) openAudio(nullptr);
 }
+// ---- to external instruments, besides what the engine plays
+void Session::passSysEx(const std::string& port, const std::vector<uint8_t>& m) {
+  if (!engine.midiOut) return; std::vector<std::string> done;
+  for (auto* n : pathTo(root(), engine.currentPatch())) for (auto& s : n->strips) {
+    if (s->type != StripType::External || s->filterSysEx || s->layerBypass || s->midiOut.empty() || std::find(done.begin(), done.end(), s->midiOut) != done.end()) continue;
+    const auto* c = control(q(s->device)); if (const auto& from = c ? c->hw.device : s->device; !from.empty() && from != port) continue;
+    engine.midiOut(s->midiOut, m.data(), m.size()); done.push_back(s->midiOut);
+  }
+}
+bool Session::sendMidiFile(const Strip& s, QString* error) {
+  std::vector<TimedMidi> v; std::string err; if (!readMidiFile(s.midiFile, v, &err)) { if (error) *error = q(err); return false; }
+  if (s.midiOut.empty()) { if (error) *error = tr("The strip has no MIDI port."); return false; }
+  if (toSend_.size() + v.size() > 500000) { if (error) *error = tr("Too much is waiting to be sent."); return false; }
+  const double from = toSend_.empty() ? double(now()) : std::max(double(now()), toSend_.back().at); for (auto& e : v) toSend_.push_back({from + e.ms, s.midiOut, std::move(e.data)});
+  sendDue(); return true;
+}
+void Session::sendDue() {
+  while (!toSend_.empty() && toSend_.front().at <= double(now())) { const auto e = std::move(toSend_.front()); toSend_.pop_front(); if (engine.midiOut) engine.midiOut(e.port, e.data.data(), e.data.size()); }
+  if (!toSend_.empty()) sender_.start(int(std::clamp(toSend_.front().at - double(now()), 1., 60000.)));
+}
+void Session::dropSending() {   // what was cut short may have left notes on
+  sender_.stop(); std::vector<std::string> ports; for (auto& e : toSend_) if (std::find(ports.begin(), ports.end(), e.port) == ports.end()) ports.push_back(e.port);
+  toSend_.clear(); if (engine.midiOut) for (auto& p : ports) for (int c = 0; c < 16; ++c) { const uint8_t off[] = {uint8_t(0xb0 | c), 123, 0}; engine.midiOut(p, off, 3); }
+}
+void Session::sendFiles() {   // those of the patch each time, those of its set and the concert when they are entered
+  const auto was = std::move(entered_); entered_.clear();
+  for (auto* n : pathTo(root(), engine.currentPatch())) { entered_ << q(n->uid); if (n->kind == Node::Patch || !was.contains(q(n->uid))) for (auto& s : n->strips) if (s->type == StripType::External && !s->midiFile.empty()) sendMidiFile(*s); }
+}
 void Session::openMidi() {
   if (headless()) return;
   midi_ = sonora::DriverRegistry::createMidi("rtmidi");
   if (!midi_) return;
   midi_->setInputCallback([this](const std::string& id, const uint8_t* d, size_t n, int64_t) {
-    if (!n || d[0] == 0xf0 || d[0] < 0x80) return;
+    if (!n || d[0] < 0x80) return;
+    if (d[0] == 0xf0) { if (n <= (1 << 20) && d[n - 1] == 0xf7) QMetaObject::invokeMethod(this, [this, port = id.rfind("in:", 0) == 0 ? id.substr(3) : id, m = std::vector<uint8_t>(d, d + n)] { passSysEx(port, m); }, Qt::QueuedConnection); return; }
     engine.midi({id.rfind("in:", 0) == 0 ? id.substr(3) : id, d[0], n > 1 ? d[1] : uint8_t(0), n > 2 ? d[2] : uint8_t(0)});
   });
   auto refresh = [this] {

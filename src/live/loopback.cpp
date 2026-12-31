@@ -25,7 +25,7 @@ class Loopback : public dsp::Base, public LoopbackApi, private GroupMember {
     add("Sync", "", 0, 1, 1, true, 2);                               // actions fall on bar lines while the transport runs
     add("Fade Out", "s", 0, 20, 0); add("Speed", "%", 25, 200, 100); add("Loop Level", "dB", -60, 6, 0);
     add("Monitor", "", 0, 1, 1, true, 2); add("Feedback", "%", 0, 100, 100);  // of the older layers on each pass
-    add("Play From", "", 0, 1, 0, true, 2);                          // start, where it stopped
+    add("Play From", "", 0, 2, 0, true, 3);                          // start, where it stopped, as if it had never stopped
     add("Group", "", 0, 26, 0, true, 27);                            // shared with the playbacks
     add("Fade", "", 0, 1, 0, true, 2);                               // down to silence in the time of Fade Out, then stop; off again brings it back
     for (const char* n : {"On Select", "On Clock Start"}) add(n, "", 0, 4, 0, true, 5);   // nothing, clear, play, record, clear and record
@@ -49,6 +49,7 @@ class Loopback : public dsp::Base, public LoopbackApi, private GroupMember {
   State state() const override { return st_; }
   double position() const override { return shownPos_ / sr_; }
   double length() const override { return (double)len_ / sr_; }
+  double barSeconds() const override { return shownBar_; }
   std::vector<float> peaks() const override { std::vector<float> o((size_t)((len_ + kC - 1) / kC)); for (size_t i = 0; i < o.size(); ++i) o[i] = seen_[i].load(std::memory_order_relaxed); return o; }
 
   double takeTempo() override { return tempo_.load(std::memory_order_relaxed) > 0 ? tempo_.exchange(0) : 0; }
@@ -63,14 +64,15 @@ class Loopback : public dsp::Base, public LoopbackApi, private GroupMember {
     const int64_t n = std::min<int64_t>((int64_t)x.size() / 2, maxLen());
     std::copy(x.begin(), x.begin() + n * 2, buf_[0].get()); std::fill(which_.begin(), which_.end(), 0); std::fill(dirty_.begin(), dirty_.end(), 0);
     for (size_t c = 0; c < (size_t)((n + kC - 1) / kC); ++c) { float m = 0; for (size_t k = c * kC * 2; k < std::min((c + 1) * kC * 2, (size_t)n * 2); ++k) m = std::max(m, std::fabs(x[k])); peak_[0][c] = m; seen_[c].store(m, std::memory_order_relaxed); }
-    len_ = n; st_ = n ? Stopped : Empty; pos_ = 0; shownPos_ = 0; pend_ = tail_ = flipXf_ = 0; gain_ = wet_ = 0; stopping_ = slow_ = false; rec_ = play_ = 0; flip_ = clear_ = false; quiet(REC); quiet(PLAY); quiet(UNDO);
+    len_ = n; st_ = n ? Stopped : Empty; pos_ = ghost_ = 0; shownPos_ = 0; pend_ = tail_ = flipXf_ = 0; gain_ = wet_ = 0; stopping_ = slow_ = false; rec_ = play_ = 0; flip_ = clear_ = false; quiet(REC); quiet(PLAY); quiet(UNDO);
     busy_.store(false, std::memory_order_release);
   }
 
   void process(AudioBuf& a, const AudioBuf*, const MidiBuf&, MidiBuf&, const TransportInfo& t) override {
     dsp::DenormGuard dg;
     const int N = a.nframes; if (a.nch < 1 || !buf_[0] || !buf_[1]) return;
-    const bool back = t.samplePos != lastSample_; lastSample_ = t.samplePos + N;   // after a patch change
+    const bool back = t.samplePos != lastSample_; const double away = lastSample_ < 0 ? 0 : std::max(0.0, t.samplePos - lastSample_); lastSample_ = t.samplePos + N;   // after a patch change
+    if (back) roam(away);
     if (busy_.exchange(true, std::memory_order_acquire)) { if (!pb(MONITOR)) for (int c = 0; c < std::min(a.nch, 2); ++c) std::fill(a.ch[c], a.ch[c] + N, 0.f); return; }
     struct Done { std::atomic<bool>& b; ~Done() { b.store(false, std::memory_order_release); } } done{busy_};
     const int act = back ? pi(ONSELECT) : t.playing && !ran_ ? pi(ONCLOCK) : 0; ran_ = t.playing;
@@ -86,10 +88,11 @@ class Loopback : public dsp::Base, public LoopbackApi, private GroupMember {
     if (flip_.exchange(false)) for (size_t c = 0; c < nc_; ++c) which_[c] ^= dirty_[c], flipXf_ = kXf, seen_[c].store(peak_[which_[c]][c], std::memory_order_relaxed);
     bpm_ = std::max(1.0, t.bpm); bar_ = t.tsNum * 4.0 / std::max(1, t.tsDen);
     const double spb = sr_ * 60 / std::max(1.0, t.bpm), bar = t.tsNum * 4.0 / std::max(1, t.tsDen);
+    shownBar_ = pb(SYNC) ? bar * 60 / bpm_ * p(SPEED) * 0.01 : 0;
     int64_t due = !pend_ ? -1 : 0;
-    if (pend_ && pb(SYNC) && t.playing) due = std::llround((std::ceil(t.ppq / bar - 1e-6) * bar - t.ppq) * spb);
+    if (pend_ && !(pend_ == pStop && st_ != Recording) && pb(SYNC) && t.playing) due = std::llround((std::ceil(t.ppq / bar - 1e-6) * bar - t.ppq) * spb);
     const int64_t want = pi(BARS) ? std::min<int64_t>(std::llround(pi(BARS) * bar * spb), maxLen()) : maxLen();
-    const float lev = dsp::dB2lin(p(LEVEL)), up = 1.f / 192, down = 1.f / std::max(192.f, p(FADETIME) * (float)sr_), fd = p(FADETIME) > 0 ? down : 1.f / (4 * (float)sr_), fb = p(FEEDBACK) * 0.01f;
+    const float lev = dsp::dB2lin(p(LEVEL)), up = 1.f / 192, fd = p(FADETIME) > 0 ? 1.f / std::max(192.f, p(FADETIME) * (float)sr_) : 1.f / (4 * (float)sr_), fb = p(FEEDBACK) * 0.01f;
     const bool mon = pb(MONITOR), rev = pb(REV), rep = pi(MODE) == 1; const double sp = p(SPEED) * 0.01; const bool unity = std::fabs(sp - 1) < 1e-4;
     bool fade = pb(FADE); slow_ |= fade;
     float *L = a.ch[0], *R = a.nch > 1 ? a.ch[1] : a.ch[0];
@@ -121,11 +124,11 @@ class Loopback : public dsp::Base, public LoopbackApi, private GroupMember {
         }
         pos_ += rev ? -sp : sp;
         if (pos_ >= (double)len_) pos_ -= (double)len_; else if (pos_ < 0) pos_ += (double)len_;
-        gain_ = stopping_ ? std::max(0.f, gain_ - down) : fade ? std::max(0.f, gain_ - fd) : std::min(1.f, gain_ + (slow_ ? fd : up));
+        gain_ = stopping_ ? std::max(0.f, gain_ - up) : fade ? std::max(0.f, gain_ - fd) : std::min(1.f, gain_ + (slow_ ? fd : up));
         if (!fade && gain_ >= 1) slow_ = false;
         if ((stopping_ || fade) && gain_ <= 0) { stopping_ = fade = slow_ = false; quiet(FADE); st_ = Stopped; wet_ = 0; quiet(PLAY); quiet(REC); }
-        shownPos_ = pos_;
-      }
+        shownPos_ = ghost_ = pos_;
+      } else if (st_ == Stopped) roam(1);
       L[i] = (mon ? in[0] : 0) + o[0] * lev * gain_; if (a.nch > 1) R[i] = (mon ? in[1] : 0) + o[1] * lev * gain_;
     }
   }
@@ -149,7 +152,10 @@ class Loopback : public dsp::Base, public LoopbackApi, private GroupMember {
     else if (c == pPlay) { if (st_ == Recording) close(false); else if (len_ && st_ == Stopped) { start(); st_ = Playing; } stopping_ = false; }
     else if (c == pStop) { if (st_ == Recording) close(false); if (st_ == Playing || st_ == Overdubbing) stopping_ = true; }
   }
-  void start() { if (!pi(FROM)) pos_ = pb(REV) && len_ ? (double)(len_ - 1) : 0; gain_ = 0; stopping_ = slow_ = false; quiet(FADE); }
+  void roam(double by) {   // where the loop would be by now
+    if (len_ <= 0) return; const double n = (double)len_; ghost_ = std::fmod(ghost_ + by * p(SPEED) * 0.01 * (pb(REV) ? -1 : 1), n); if (ghost_ < 0) ghost_ += n;
+  }
+  void start() { if (pi(FROM) == 2) pos_ = std::min(ghost_, (double)std::max<int64_t>(0, len_ - 1)); if (!pi(FROM)) pos_ = pb(REV) && len_ ? (double)(len_ - 1) : 0; gain_ = 0; stopping_ = slow_ = false; quiet(FADE); }
   void close(bool overdub) {  // the first layer is complete
     if (len_ < 2 * kXf) { len_ = 0; st_ = Empty; return; }
     pos_ = pb(REV) ? (double)(len_ - 1) : 0; gain_ = 1; wet_ = 0; tail_ = pb(REV) ? 0 : kXf; stopping_ = false;
@@ -178,6 +184,7 @@ class Loopback : public dsp::Base, public LoopbackApi, private GroupMember {
   std::atomic<int> rec_{0}, play_{0}, gRec_{0}, gPlay_{0}; double lastSample_ = -1; bool ran_ = false; std::atomic<bool> flip_{false}, clear_{false}, busy_{false};
   std::atomic<State> st_{Empty}; std::atomic<int64_t> len_{0}; std::atomic<double> shownPos_{0};
   std::atomic<double> tempo_{0}; double bpm_ = 120, bar_ = 4;
+  std::atomic<double> shownBar_{0}; double ghost_ = 0;
   double pos_ = 0; int pend_ = 0, tail_ = 0, flipXf_ = 0; float gain_ = 0, wet_ = 0; bool stopping_ = false, slow_ = false;
 };
 }  // namespace
