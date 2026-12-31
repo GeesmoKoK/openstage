@@ -13,6 +13,11 @@
 
 namespace osg::ui {
 
+QStringList audioFiles(const QMimeData* m) {
+  static const QStringList kinds{"wav", "aif", "aiff", "flac", "mp3", "ogg"}; QStringList out;
+  for (auto& u : m->urls()) if (const QFileInfo f(u.toLocalFile()); u.isLocalFile() && f.isFile() && kinds.contains(f.suffix().toLower())) out << f.absoluteFilePath();
+  return out;
+}
 QString dataDir(const QString& sub) {
   const QString d = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + (sub.isEmpty() ? "" : "/" + sub);
   QDir().mkpath(d);

@@ -62,7 +62,10 @@ MainWindow::MainWindow(Session& s, QWidget* parent) : QMainWindow(parent), s_(s)
 // ---------------------------------------------------------------- actions
 QAction* MainWindow::action(const QString& id) const { return acts_.value(id); }
 void MainWindow::makeActions() {
-  const QHash<QString, QString> shortText{{"modePerform", tr("Perform")}, {"learn", tr("Learn")}}; QString group; auto add = [&](const char* id, const QString& text, const QString& keys, auto fn, const QString& ic = {}, const QString& help = {}) {
+  const QHash<QString, QString> shortText{{"modePerform", tr("Perform")}, {"learn", tr("Learn")}}; QString group; auto add = [&](const char* id, const QString& text, QString keys, auto fn, const QString& ic = {}, const QString& help = {}) {
+#ifndef Q_OS_MACOS
+    keys.replace("Ctrl+Meta+Shift+S", "Alt+Ctrl+E").replace("Ctrl+Meta+", "Alt+Ctrl+").replace("Meta+", "Alt+Shift+");   // the desktop takes the Super and Windows keys for itself
+#endif
     auto* a = new QAction(text, this); a->setObjectName(id); a->setProperty("group", group); if (!keys.isEmpty()) a->setShortcut(QKeySequence(keys, QKeySequence::PortableText)); if (!ic.isEmpty()) a->setIcon(icon(ic)); a->setWhatsThis(help.isEmpty() ? QString(text).remove('&') : help); a->setIconVisibleInMenu(false); a->setIconText(shortText.value(id, QString(text).remove('&')));
     connect(a, &QAction::triggered, this, fn); acts_[id] = a; shortcuts->add(a); addAction(a); return a; };
   auto check = [&](const char* id, const QString& text, const QString& keys, bool on, auto fn, const QString& ic = {}, const QString& help = {}) { auto* a = add(id, text, keys, fn, ic, help); a->setCheckable(true); a->setChecked(on); return a; };
@@ -175,6 +178,11 @@ void MainWindow::setMode(Mode m) {
 void MainWindow::arrange() {
   const bool edit = mode_ == EditMode, lay = mode_ == LayoutMode, work = edit || lay, ins = action("showInspector")->isChecked(), st = action("showStage")->isChecked() || !work;
   left_->setCurrentIndex(lay); bottom_->setCurrentIndex(lay); left_->setVisible(edit || (lay && ins)); bottom_->setVisible(lay || (edit && (ins || !st))); strips->setVisible(edit && action("showStrips")->isChecked()); middle_->setVisible(st); tabs_->setVisible(edit); scroll_->setVisible(!edit || !tabs_->currentIndex()); table_->setVisible(edit && tabs_->currentIndex()); if (!lay && !scroll_->widgetResizable()) { palette->zoom->setCurrentIndex(0); scroll_->setWidgetResizable(true); }
+  if (!leave_) {   // full screen without a keyboard at hand
+    leave_ = new QToolButton(this); leave_->setObjectName("leaveFull"); leave_->setText(QString(QChar(0x2715))); leave_->setAccessibleName(tr("Leave full screen")); leave_->setToolTip(tr("Leave full screen")); leave_->setFocusPolicy(Qt::NoFocus); leave_->setCursor(Qt::ArrowCursor); leave_->setGeometry(10, 10, 36, 36);
+    leave_->setStyleSheet("QToolButton{border-radius:18px;padding:0;min-height:0;}"); connect(leave_, &QToolButton::clicked, this, [this] { setMode(before_); });
+  }
+  leave_->setVisible(mode_ == FullMode); leave_->raise();
   keepAwake(mode_ >= PerformMode && QSettings().value("view/awake", true).toBool());
   bar_->setVisible(mode_ != FullMode); menuBar()->setVisible(mode_ != FullMode); help_->setVisible(mode_ != FullMode && QSettings().value("view/help", true).toBool());
 }

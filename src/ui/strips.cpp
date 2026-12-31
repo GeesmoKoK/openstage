@@ -1,5 +1,6 @@
 #include "strips.h"
 #include "library.h"
+#include <QFileInfo>
 #include <QInputDialog>
 #include <QMessageBox>
 #include <QApplication>
@@ -123,10 +124,13 @@ void SlotButton::keyPressEvent(QKeyEvent* e) {
   else if (e->key() == Qt::Key_Delete || e->key() == Qt::Key_Backspace) clear(); else QAbstractButton::keyPressEvent(e);
 }
 void SlotButton::dragEnterEvent(QDragEnterEvent* e) {
+  if (auto* x = s_.slot(strip, slot); x && x->id == "osg.playback" && audioFiles(e->mimeData()).size() == 1) return e->acceptProposedAction();
   const auto p = QString::fromUtf8(e->mimeData()->data(kSlotMime)).split('\n'); if (p.size() != 2) return;
   const int from = p[1].toInt(); if ((from < 0) == (slot < 0) && (from >= 100) == (slot >= 100)) { e->setDropAction(e->modifiers() & Qt::ControlModifier ? Qt::CopyAction : Qt::MoveAction); e->accept(); }
 }
-void SlotButton::dropEvent(QDropEvent* e) { const auto p = QString::fromUtf8(e->mimeData()->data(kSlotMime)).split('\n'); if (p.size() != 2) return; e->accept(); s_.moveSlot(p[0].toStdString(), p[1].toInt(), strip, slot, e->modifiers() & Qt::ControlModifier); }
+void SlotButton::dropEvent(QDropEvent* e) {
+  if (const auto f = audioFiles(e->mimeData()); f.size() == 1) { e->acceptProposedAction(); s_.edit(tr("Load %1").arg(QFileInfo(f[0]).fileName()), [&] { if (auto* y = s_.slot(strip, slot)) y->file = f[0].toStdString(); }); return; }
+  const auto p = QString::fromUtf8(e->mimeData()->data(kSlotMime)).split('\n'); if (p.size() != 2) return; e->accept(); s_.moveSlot(p[0].toStdString(), p[1].toInt(), strip, slot, e->modifiers() & Qt::ControlModifier); }
 
 // ---------------------------------------------------------------- strip columns
 namespace {
@@ -181,7 +185,7 @@ QToolButton* letter(const QString& t, const QString& name, const QColor& lit, QW
 }  // namespace
 
 StripsView::StripsView(Session& s, QWidget* parent) : QWidget(parent), s_(s) {
-  setObjectName("panel"); setAttribute(Qt::WA_StyledBackground); setMinimumWidth(210); auto* v = new QVBoxLayout(this); v->setContentsMargins(0, 0, 0, 0); v->setSpacing(0);
+  setObjectName("panel"); setAttribute(Qt::WA_StyledBackground); setMinimumWidth(210); setAcceptDrops(true); auto* v = new QVBoxLayout(this); v->setContentsMargins(0, 0, 0, 0); v->setSpacing(0);
   auto* bar = new QHBoxLayout; bar->setContentsMargins(6, 4, 6, 4); bar->setSpacing(4); auto* t = new QLabel(tr("Channel strips")); t->setProperty("role", "head"); bar->addWidget(t); bar->addStretch();
   auto* tall = toolButton("tall", tr("Long faders"), tr("Hides the plug-ins to leave room for the faders."), true); auto* flow = toolButton("flow", tr("Signal flow"), tr("Also shows the strips of the set and the concert this patch runs through."), true); auto* add = toolButton("plus", tr("Add strips"), tr("Adds audio, instrument, external or bus strips to the selected level."));
   tall->setObjectName("longFaders"); flow->setObjectName("flowButton"); add->setObjectName("addStrip");
@@ -320,6 +324,15 @@ void StripsView::addStrips(StripType t, int count, bool alias) {
   });
   s_.selectStrip(first);
 }
+void StripsView::addPlaybacks(const QStringList& files) {
+  if (files.isEmpty()) return; std::string first;
+  s_.edit(files.size() == 1 ? tr("Add a strip") : tr("Add %1 strips").arg(files.size()), [&] {
+    for (auto& f : files) { auto s = std::make_unique<Strip>(); s->uid = newUid(); s->type = StripType::Instrument; s->name = QFileInfo(f).completeBaseName().toStdString(); s->icon = "wave"; s->color = 1 + int(s_.node().strips.size()) % (kSwatches - 1); s->instrument.id = "osg.playback"; s->instrument.name = processorName("osg.playback").toStdString(); s->instrument.file = f.toStdString(); if (first.empty()) first = s->uid; s_.node().strips.push_back(std::move(s)); }
+  });
+  s_.selectStrip(first);
+}
+void StripsView::dragEnterEvent(QDragEnterEvent* e) { if (!audioFiles(e->mimeData()).isEmpty()) e->acceptProposedAction(); }
+void StripsView::dropEvent(QDropEvent* e) { e->acceptProposedAction(); addPlaybacks(audioFiles(e->mimeData())); }
 void StripsView::openAddDialog() {
   auto* d = new QDialog(window()); d->setObjectName("addStripDialog"); d->setAttribute(Qt::WA_DeleteOnClose); d->setWindowTitle(tr("Add strips")); auto* f = new QFormLayout(d); f->setSpacing(8);
   auto* t = new QComboBox; t->addItems({tr("Audio input"), tr("Software instrument"), tr("External instrument"), tr("Bus return")}); t->setCurrentIndex(1); auto* n = new QSpinBox; n->setRange(1, 16); auto* a = new QCheckBox(tr("Share the instrument of the selected strip")); a->setEnabled(s_.strip() && s_.strip()->type == StripType::Instrument);

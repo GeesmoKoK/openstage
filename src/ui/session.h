@@ -1,10 +1,12 @@
 // The open concert with its engine: files, undo, selection, MIDI ports. Every window works through this class.
 #pragma once
 #include <QElapsedTimer>
+#include <QMimeData>
 #include <QObject>
 #include <QSettings>
 #include <QStringList>
 #include <QTimer>
+#include <QUrl>
 #include <deque>
 #include <optional>
 #include "live/live_engine.h"
@@ -13,6 +15,7 @@
 namespace osg::ui {
 
 inline QString q(const std::string& s) { return QString::fromStdString(s); }
+QStringList audioFiles(const QMimeData*);               // the local audio files that are being dragged
 QString dataDir(const QString& sub = {});             // per-user data folder, created
 
 class Session : public QObject {

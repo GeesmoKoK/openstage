@@ -1,4 +1,5 @@
 #include "plugin_window.h"
+#include <QMimeData>
 #include <QAbstractItemView>
 #include <QCheckBox>
 #include <QComboBox>
@@ -200,7 +201,7 @@ void PluginWindow::build() {
   if (id_.rfind("vst3:", 0) == 0) { auto* b = new QPushButton(tr("Open the plug-in's own window")); b->setObjectName("native"); connect(b, &QPushButton::clicked, this, &PluginWindow::nativeEditor); bv->addWidget(b, 0, Qt::AlignLeft); }
   auto* raw = proc_.get();
   if (dynamic_cast<sonora::dsp::SampleLoadable*>(raw) || dynamic_cast<sonora::dsp::IRLoadable*>(raw) || dynamic_cast<PlaybackApi*>(raw)) {
-    auto* row = new QHBoxLayout; auto* b = new QPushButton(tr("Load a file...")); file_ = new QLabel; row->addWidget(b); row->addWidget(file_, 1); bv->addLayout(row); const bool sampler = id_ == "sonora.sampler";
+    auto* row = new QHBoxLayout; auto* b = new QPushButton(tr("Load a file...")); file_ = new QLabel; setAcceptDrops(true); row->addWidget(b); row->addWidget(file_, 1); bv->addLayout(row); const bool sampler = id_ == "sonora.sampler";
     connect(b, &QPushButton::clicked, this, [this, sampler] { const auto f = QFileDialog::getOpenFileName(this, {}, sampler ? QSettings().value("sampler/dir").toString() : QString(), sampler ? tr("Samples (*.sfz *.sf2 *.wav)") : tr("Audio (*.wav *.aif *.aiff *.flac *.mp3 *.ogg)")); if (!f.isEmpty()) loadFile(f); });
     live_.push_back([this, st] { if (auto* y = s_.slot(st, slot_)) file_->setText(y->file.empty() ? tr("No file") : QFileInfo(q(y->file)).fileName()); });
   }
@@ -274,6 +275,8 @@ void PluginWindow::nativeEditor() {
   auto p = std::dynamic_pointer_cast<tram::Vst3Processor>(proc_); QString err; if (p) native_ = tram::PluginEditor::open(p, windowTitle(), this, &err);
   if (!native_) { auto* m = new QMessageBox(QMessageBox::Information, windowTitle(), err.isEmpty() ? tr("This plug-in has no window of its own. The controls below work.") : err, QMessageBox::Ok, this); m->setAttribute(Qt::WA_DeleteOnClose); m->open(); }
 }
+void PluginWindow::dragEnterEvent(QDragEnterEvent* e) { if (file_ && audioFiles(e->mimeData()).size() == 1) e->acceptProposedAction(); }
+void PluginWindow::dropEvent(QDropEvent* e) { if (const auto f = audioFiles(e->mimeData()); file_ && f.size() == 1) { e->acceptProposedAction(); loadFile(f[0]); } }
 void PluginWindow::loadFile(const QString& f) { s_.edit(tr("Load %1").arg(QFileInfo(f).fileName()), [&] { if (auto* y = s_.slot(strip_.toStdString(), slot_)) y->file = f.toStdString(); }); }
 bool PluginWindow::savePreset(const QString& name) {
   QString n = name.trimmed(); n.remove(QRegularExpression("[/\\\\:*?\"<>|]")); auto* y = s_.slot(strip_.toStdString(), slot_); if (n.isEmpty() || n.startsWith('.') || !y) return false;

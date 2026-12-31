@@ -50,6 +50,7 @@ class StripsView : public QWidget {
   void setFlow(bool on) { flow_ = on; rebuild(); }
   bool flow() const { return flow_; }
   void addStrips(StripType, int count, bool alias = false);
+  void addPlaybacks(const QStringList& files);      // one strip for each
   void openAddDialog();
   void removeSelected(); void duplicateSelected(); void copySelected(); void paste(bool alias = false);
   void moveStrip(const std::string& uid, const std::string& before);
@@ -57,6 +58,8 @@ class StripsView : public QWidget {
   void stepStrip(int by);                            // selects the one beside it, in the order shown
  signals:
   void openWindow(const QString& strip, int slot);
+ protected:
+  void dragEnterEvent(QDragEnterEvent*) override; void dropEvent(QDropEvent*) override;
  private:
   QWidget* makeColumn(Node&, Strip&);
   void refresh(); void meters(); void soloMarks();

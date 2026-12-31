@@ -16,6 +16,9 @@ class PluginWindow : public QWidget {
   ~PluginWindow() override;
   bool savePreset(const QString& name); void loadPreset(const QString& name); QStringList presets() const; void openPresetFile(const QString& path);
   void loadFile(const QString& path);
+ protected:
+  void dragEnterEvent(QDragEnterEvent*) override; void dropEvent(QDropEvent*) override;
+ public:
   bool matches(const QString& strip, int slot) const { return strip_ == strip && slot_ == slot; }
   bool alive() const;                    // the slot still holds the same processor
   void nativeEditor();

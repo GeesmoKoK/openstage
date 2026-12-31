@@ -12,7 +12,7 @@ Reference: the functions of MainStage 5.0.1. The look, icons, sounds, templates 
 - Interface, with a real window drawn off screen: patch list, playing on the stage, layout and learn, strips, inspectors, files, undo,
   crash recovery, a window for every built-in processor.
 
-- Audit rounds: `docs/audit`. Rounds 1 to 12 are closed; the comparison is not finished.
+- Audit rounds: `docs/audit`. Rounds 1 to 13 are closed; the comparison is not finished.
 
 ## Not tried
 - A real sound card or MIDI device, and VST3 plug-ins inside the live engine.
