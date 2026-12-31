@@ -151,6 +151,7 @@ struct CtlState {
   std::string uid; std::atomic<float> value{0}, hw{-1}; std::atomic<bool> picked{true}, fromHw{false};
   float reported = -1;               // control thread
 };
+inline bool noSuchSend(const Mapping& m) { return (m.kind == Mapping::Strip || m.kind == Mapping::AllStrips) && m.param == StripParam::SendLevel && (m.index < 0 || m.index >= kSends); }
 struct GMap {
   Mapping m; std::shared_ptr<StripState> st; std::shared_ptr<Inst> i; float lo = 0, hi = 1; int steps = 0;
   float norm(float x) const { return m.min + (m.max - m.min) * evalCurve(m.curve, x); }
@@ -401,6 +402,7 @@ struct LiveEngine::Impl : AudioCallback {
     for (auto& m : *maps) {
       GMap x; x.m = m; x.m.raw.clear();
       if (m.kind == Mapping::DoAction) { o.maps.push_back(x); continue; }
+      if (noSuchSend(m)) continue;   // the index comes from a file
       if (m.kind == Mapping::AllStrips) {
         for (auto& e : g.e) if (e.g->type < StripType::Aux) { x.st = e.g->st; x.m.kind = Mapping::Strip; o.maps.push_back(x); }
         continue;
@@ -410,7 +412,7 @@ struct LiveEngine::Impl : AudioCallback {
       if (m.kind == Mapping::Plugin) {
         x.i = instOf(m.strip, m.slot); ParamInfo pi{}; if (!x.i || (m.paramId != kBypass && !info(*x.i->p, m.paramId, pi))) continue;
         if (m.paramId == kBypass) x.steps = 2; else { x.lo = pi.min; x.hi = pi.max; x.steps = pi.stepped ? std::max(2, pi.steps) : 0; }
-      } else if (m.param == StripParam::SendLevel && (m.index < 0 || m.index >= kSends)) continue;
+      }
       o.maps.push_back(x);
     }
     o.mapped = !maps->empty();
@@ -1284,7 +1286,7 @@ void LiveEngine::saveControls() {
   for (auto& sc : effectiveLayout(p).controls) {
     Node* at = nullptr; if (!effectiveMappings(p, sc.uid, &at) || !at) continue;
     for (auto& m : at->mappings[sc.uid]) {
-      if (m.kind == Mapping::DoAction || m.kind == Mapping::AllStrips) continue;
+      if (m.kind == Mapping::DoAction || m.kind == Mapping::AllStrips || noSuchSend(m)) continue;
       GMap x; x.m = m; auto st = d->states.find(m.strip); if (st == d->states.end()) continue;
       x.st = st->second;
       if (m.kind == Mapping::Plugin) { x.i = d->instOf(m.strip, m.slot); ParamInfo pi{}; if (!x.i || (m.paramId != kBypass && !Impl::info(*x.i->p, m.paramId, pi))) continue; x.lo = pi.min; x.hi = pi.max; }

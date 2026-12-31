@@ -233,6 +233,7 @@ static void steps() {   // buttons that move a value, programs of external instr
   press(); CHECK(out.size() == 1 && last(4), "one program up"); press(); press(); CHECK(out.size() == 2 && last(5), "stops at the highest"); CHECK(r.e.controlText("stepper") == "6", "%s", r.e.controlText("stepper").c_str());
   auto& k = r.root.mappings["stepper"][0]; k.step = 3; k.min = 2 / 127.f; r.e.changed(); press(); CHECK(last(2), "and from the start"); k.step = 2; k.min = 0; k.stepSize = 2 / 127.f; r.e.changed(); press(); CHECK(last(0), "down by two");
   x.program = 7; r.e.changed(); r.run(0.01); CHECK(last(7), "a program that is edited is sent"); r.e.setControl("stepper", 1); r.run(0.01); CHECK(last(5), "from the screen"); r.e.setControl("stepper", 0); r.run(0.01); CHECK(last(5), "not when let go"); r.e.setControl("stepper", 1); r.run(0.01); CHECK(last(3), "again");
+  for (auto kind : {Mapping::Strip, Mapping::AllStrips}) for (int at : {-1, 8, 4096}) { k = {}; k.kind = kind; k.strip = "ext"; k.param = StripParam::SendLevel; k.index = at; r.e.changed(); r.e.setControl("stepper", 1); r.e.controlValue("stepper"); r.e.saveControls(); CHECK(!r.root.mappings["stepper"][0].hasSaved, "nothing to save"); CHECK(r.e.controlTarget("stepper").find("Send") == std::string::npos, "send %d does not exist", at); }
   k = {}; k.kind = Mapping::DoAction; k.action = Action::Tempo; k.step = 1; r.e.setTempo(100); r.e.changed(); press(); r.e.poll(); CHECK(std::fabs(r.e.tempo() - 101) < 0.01, "tempo %f", r.e.tempo()); k.step = 0;
 }
 
