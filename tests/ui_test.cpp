@@ -233,7 +233,7 @@ static void round10() {
 static void round11() {
   Rig r("Bare Stage"); auto& s = r.s; r.act("instrumentStrip"); const auto a = s.strip()->uid; r.act("instrumentStrip"); const auto b = s.strip()->uid; wait(); auto tag = [&](const std::string& u) { for (auto* x : r.w.strips->column(u)->findChildren<QAbstractButton*>()) if (x->accessibleName().startsWith("Strip ")) return x; return (QAbstractButton*)nullptr; };
   s.selectStrip(b); wait(); CHECK(tag(b)); if (!tag(b)) return; key(tag(b), Qt::Key_Left); CHECK(s.strip()->uid == a); wait(); key(tag(a), Qt::Key_Right); CHECK(s.strip()->uid == b); key(tag(b), Qt::Key_Right); CHECK(s.strip()->uid == b);
-  wait(150); QCheckBox* on = nullptr; CHECK(until([&] { on = nullptr; for (auto* c : r.w.inspector->findChildren<QCheckBox*>()) if (c->accessibleName() == "Plays") on = c; return on != nullptr; })); if (on) { CHECK(on->isChecked()); on->setChecked(false); CHECK(findStrip(s.root(), b)->layerBypass); }
+  wait(150); QCheckBox* on = nullptr; CHECK(until([&] { on = nullptr; for (auto* c : r.w.inspector->findChildren<QCheckBox*>()) if (c->objectName().contains(q(b)) && c->accessibleName() == "Plays") on = c; return on != nullptr; })); if (on) { CHECK(on->isChecked()); on->setChecked(false); CHECK(findStrip(s.root(), b)->layerBypass); }
 }
 static void stage() {
   Rig r("Keyboard Rig", true); auto* st = r.w.stage; r.act("modePerform"); CHECK(!r.w.patches->isVisible() && st->isVisible()); const auto kid = r.ctl(ControlType::Keyboard)->uid; const QRectF k = st->screenRect(q(kid)); const QPointF p(k.center().x(), k.bottom() - 8);
