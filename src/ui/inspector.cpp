@@ -82,8 +82,8 @@ void Inspector::nodePages() {
   } else {
     Form<Node> f(s_, formColumn(page, h, tr("When it is chosen")), key, get);
     f.check(tr("Start only after the held notes end"), &Node::defer); f.check(tr("Silence the previous patch at once"), &Node::instantSilence); f.check(tr("Own stage layout"), &Node::hasLayout);
-    static_cast<QCheckBox*>(page->findChild<QWidget*>(key + ":" + tr("Own stage layout")))->disconnect();
-    connect(static_cast<QCheckBox*>(page->findChild<QWidget*>(key + ":" + tr("Own stage layout"))), &QCheckBox::toggled, this, [this, get](bool on) { s_.edit(on ? tr("Give this level its own layout") : tr("Use the layout above"), [&] { Node* t = get(); if (on && t) { t->layout = s_.layout(); t->hasLayout = true; } else if (t) t->hasLayout = false; }); });
+    auto* own = static_cast<QCheckBox*>(page->findChild<QWidget*>(key + ":" + tr("Own stage layout"))); disconnect(own, &QCheckBox::toggled, nullptr, nullptr);
+    connect(own, &QCheckBox::toggled, this, [this, get](bool on) { s_.edit(on ? tr("Give this level its own layout") : tr("Use the layout above"), [&] { Node* t = get(); if (on && t) { t->layout = s_.layout(); t->hasLayout = true; } else if (t) t->hasLayout = false; }); });
   }
   h->addStretch();
   if (n.kind == Node::Concert) {
