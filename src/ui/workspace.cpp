@@ -65,7 +65,7 @@ ControlView Workspace::view(const ScreenControl& c) const {
   switch (c.type) {
     case ControlType::Text: v.text = words; break;
     case ControlType::Background: if (!image.empty()) { v.image = picture(image); } break;
-    case ControlType::MidiActivity: v.value = s_.now() - s_.lastMidi < 150; v.color = on; break;
+    case ControlType::MidiActivity: v.value = e.midiActive(c.hw.device, c.hw.channel); v.color = on; break;
     case ControlType::Smart:
       if (m && m->kind == Mapping::DoAction) v.toggle = true;
       else if (m && m->kind == Mapping::Plugin) { v.toggle = m->paramId == -1; if (auto p = e.processor(m->strip, m->slot)) for (int i = 0; i < p->paramCount(); ++i) if (auto k = p->paramInfo(i); k.id == m->paramId) v.toggle = k.stepped && k.max - k.min == 1; }
@@ -128,7 +128,7 @@ void Workspace::tick() {
       case ControlType::Keyboard: dirty = s_.engine.heldNotes(c.uid) != s.held; break;
       case ControlType::MeterV: case ControlType::MeterH: case ControlType::Vu: { const auto v = view(c); dirty = std::fabs(v.peak[0] - s.peak[0]) + std::fabs(v.peak[1] - s.peak[1]) + std::fabs(v.hold[0] - s.hold[0]) + std::fabs(v.hold[1] - s.hold[1]) > 1e-4; break; }
       case ControlType::Waveform: { const auto v = view(c); dirty = v.pos != s.pos || (v.peaks != nullptr) != (s.value > 0); break; }
-      case ControlType::MidiActivity: dirty = (s_.now() - s_.lastMidi < 150) != (s.value > 0); break;
+      case ControlType::MidiActivity: dirty = s_.engine.midiActive(c.hw.device, c.hw.channel) != (s.value > 0); break;
       default: dirty = s_.engine.controlValue(c.uid) != s.value || q(s_.engine.controlText(c.uid)) != s.text;
     }
     if (dirty) update(toScreen({c.x, c.y, c.w, c.h}).toAlignedRect().adjusted(-3, -3, 3, 3));

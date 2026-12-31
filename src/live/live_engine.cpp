@@ -197,6 +197,7 @@ struct LiveEngine::Impl : AudioCallback {
   std::atomic<bool> playingA{false}, metroOn{false}, muted{false}, learning{false}, recOn{false}, countIn{false}, tunerA{false}, clockIn{true};
   std::atomic<int> recOut{0}, tunerInput{-1}, sounding{0}; std::atomic<uint32_t> blocks{0}, dropped{0};
   std::atomic<float> cpuA{0}, masterPeak[2]{};
+  std::atomic<int64_t> heard[kPorts][16] = {};                   // time of the last channel message
   std::atomic<uint16_t> keys[kPorts][128];                       // bit per channel
   uint16_t pedal[kPorts] = {};                                   // sustain pedals that are down; audio thread
   std::atomic<bool> recLost{false};                              // the file cannot be written any more
@@ -335,7 +336,7 @@ struct LiveEngine::Impl : AudioCallback {
       const auto p = path(); const Layout& lay = effectiveLayout(p);
       std::map<std::string, const ScreenControl*> byUid; for (auto& c : lay.controls) byUid[c.uid] = &c;
       for (auto* n : p) for (auto& s : n->strips) if (s->uid.size()) { for (auto& f : s->audioFx) if (auto* o = f.sidechain.empty() ? nullptr : findStrip(*doc->root, f.sidechain)) ensure(*o); }
-      for (auto& c : lay.controls) if (c.type == ControlType::Keyboard && c.velocitySensitivity != 0) { const float x = std::exp2(-std::clamp(c.velocitySensitivity, -1.f, 1.f)); g->feel[ports.id(c.hw.device)] = x; g->feel[ports.id(c.uid)] = x; }
+      for (auto& c : lay.controls) if ((c.type == ControlType::Keyboard || c.type == ControlType::MidiActivity) && c.velocitySensitivity != 0) { const float x = std::exp2(-std::clamp(c.velocitySensitivity, -1.f, 1.f)); g->feel[ports.id(c.hw.device)] = x; g->feel[ports.id(c.uid)] = x; }
       bool metro = false;
       for (size_t l = 0; l < p.size(); ++l) for (auto& s : p[l]->strips) { g->e.push_back({compile(*s, (int)l, p, byUid)}); metro |= s->type == StripType::Metronome; if (s->type == StripType::Master && !g->master) g->master = g->e.back().g->st; }
       for (int k = 0; k < (int)g->e.size(); ++k) if (g->e[(size_t)k].g->type == StripType::Audio && (g->tuner < 0 || g->e[(size_t)k].g->level > g->e[(size_t)g->tuner].g->level)) g->tuner = k;
@@ -636,12 +637,14 @@ struct LiveEngine::Impl : AudioCallback {
     for (auto& t : tmp) t.assign((size_t)maxBlock, 0.f);
   }
   void reprepare(double rate, int block, bool off) {              // nothing renders now
+    const bool again = recOn && rate != sr; if (again) record(false);   // a file has one rate: the rest goes in a new one
     offline = off; const bool same = rate == sr && block == maxBlock; sr = rate; maxBlock = block; alloc(); lastCb = 0;
     for (auto& [k, s] : states) {
       for (auto& b : s->buf) b.assign((size_t)maxBlock, 0.f);
       for (auto& [n, i] : s->inst) { if (auto* o = dynamic_cast<OfflineAware*>(i->p.get())) o->setOffline(off); if (!same) i->p->prepare(sr, maxBlock); }
     }
     if (graph) { for (auto& e : graph->e) for (auto& b : e.g->st->buf) b.assign((size_t)maxBlock, 0.f); if (!same) build(true); }
+    if (again) record(true);
   }
 
   void push(StripState& s, int st, int d1, int d2, int frame) {
@@ -817,7 +820,7 @@ struct LiveEngine::Impl : AudioCallback {
     if (i.kind == In::Gone) { gone(i.port, frame); return; }
     if (i.st >= 0xF0) { clock(i, samples + frame); if (i.st != 0xF8) up.push({Up::Monitor, i.port, i.st, i.d1, i.d2, true, Action::None, 0, 0, i.t}); return; }
     const int st = i.st & 0xF0, ch = i.st & 15; const bool on = st == 0x90 && i.d2, off = st == 0x80 || (st == 0x90 && !i.d2);
-    lastMidi.store(i.t, std::memory_order_relaxed);
+    lastMidi.store(i.t, std::memory_order_relaxed); if (i.port >= 0) heard[i.port][ch].store(i.t, std::memory_order_relaxed);
     if (learning && !off && i.kind == In::Midi && !(st == 0xB0 && i.d1 >= 120)) { learning = false; up.push({Up::Learn, i.port, i.st, i.d1, i.d2, true, Action::None, 0, 0, i.t}); return; }
     if ((on || off) && i.port >= 0) { auto& k = keys[i.port][i.d1 & 127]; k.store((uint16_t)(on ? k | 1 << ch : k & ~(1 << ch)), std::memory_order_relaxed); }
     const bool taken = i.kind == In::Midi && controls(i, i.t); bool used = true;
@@ -1393,6 +1396,11 @@ bool LiveEngine::feedbackMuted(const std::string& u) const { auto i = d->states.
 void LiveEngine::stripMeter(const std::string& u, float p[2]) const {
   auto i = d->states.find(u); const bool m = d->graph && i != d->states.end() && d->graph->master == i->second;
   for (int c = 0; c < 2; ++c) p[c] = i == d->states.end() ? 0.f : m ? d->masterPeak[c].load() : i->second->peak[c].load();
+}
+bool LiveEngine::midiActive(const std::string& device, int channel) const {
+  const int port = device.empty() ? -1 : d->ports.id(device); const int64_t since = nowNs() - 150000000;
+  for (int p = 0; p < kPorts; ++p) if (port < 0 || p == port) for (int c = 0; c < 16; ++c) if ((!channel || c == channel - 1) && d->heard[p][c].load(std::memory_order_relaxed) > since) return true;
+  return false;
 }
 std::vector<int> LiveEngine::heldNotes(const std::string& k) const {
   int a = -1, b = -1; if (!k.empty()) { b = d->ports.id(k); a = b; if (auto* c = d->find(k)) a = c->port; }

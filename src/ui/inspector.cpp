@@ -162,7 +162,7 @@ void Inspector::stripPages() {
   h->addStretch();
   if (plays) {
     page = columns(tr("MIDI input"), h);
-    { QStringList kb = s_.midiInputs(); QStringList ids = kb; for (auto& c : s_.layout().controls) if (c.type == ControlType::Keyboard) { kb.prepend(tr("Stage: %1").arg(q(c.name))); ids.prepend(q(c.uid)); }
+    { QStringList kb = s_.midiInputs(); QStringList ids = kb; for (auto& c : s_.layout().controls) if (c.type == ControlType::Keyboard || c.type == ControlType::MidiActivity) { kb.prepend(tr("Stage: %1").arg(q(c.name))); ids.prepend(q(c.uid)); }
       kb.prepend(tr("None")); ids.prepend("-");   // a name that no device has: the strip hears nothing
       Form<Strip> f(s_, formColumn(page, h, tr("From")), key, get); auto* w = new QComboBox; w->addItem(tr("All keyboards")); w->addItems(kb); int at = st.device.empty() ? 0 : int(ids.indexOf(q(st.device))) + 1; if (!at && !st.device.empty()) { w->addItem(tr("Absent: %1").arg(q(st.device))); ids << q(st.device); at = w->count() - 1; } w->setCurrentIndex(at); w->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); w->setMinimumContentsLength(14);
       f.put(tr("Keyboard"), w); connect(w, &QComboBox::activated, w, f.set<int>(tr("Keyboard"), [ids](Strip& x, int v) { x.device = v ? ids[v - 1].toStdString() : ""; }, false)); f.pick(tr("Channel"), &Strip::channel, channelNames()); f.num(tr("Transpose"), &Strip::transpose, -48, 48, {}, tr(" st")); f.check(tr("Ignore the concert's tuning"), &Strip::ignoreTuning);
@@ -257,7 +257,8 @@ void LayoutInspector::rebuild() {
     { Form<ScreenControl> f(s_, formColumn(w, v, tr("Place"), 0), key, get); f.real(tr("Left"), &ScreenControl::x, -100, 4000, 1, {}, 1, 0); f.real(tr("Top"), &ScreenControl::y, -100, 4000, 1, {}, 1, 0); f.real(tr("Width"), &ScreenControl::w, 12, 4000, 1, {}, 1, 0); f.real(tr("Height"), &ScreenControl::h, 12, 4000, 1, {}, 1, 0); }
     const bool own = c->type == ControlType::Keyboard || c->type == ControlType::Selector || c->type == ControlType::Waveform || c->type == ControlType::Text || c->type == ControlType::Background;
     if (own) { Form<ScreenControl> f(s_, formColumn(w, v, tr("Content"), 0), key, get);
-      if (c->type == ControlType::Keyboard) { f.num(tr("Keys"), &ScreenControl::keys, 12, 128); f.note(tr("First key"), &ScreenControl::lowKey); f.check(tr("Show layers over the keys"), &ScreenControl::showLayers); f.real(tr("Velocity feel"), &ScreenControl::velocitySensitivity, -100, 100, 5, " %", 100, 0); }
+      if (c->type == ControlType::Keyboard) { f.num(tr("Keys"), &ScreenControl::keys, 12, 128); f.note(tr("First key"), &ScreenControl::lowKey); f.check(tr("Show layers over the keys"), &ScreenControl::showLayers); }
+      if (c->type == ControlType::Keyboard || c->type == ControlType::MidiActivity) f.real(tr("Velocity feel"), &ScreenControl::velocitySensitivity, -100, 100, 5, " %", 100, 0);
       if (c->type == ControlType::Selector) { f.num(tr("Rows"), &ScreenControl::items, 1, 64); f.check(tr("Show sets"), &ScreenControl::viewSets); f.check(tr("Sets in their own column"), &ScreenControl::dualColumn); f.check(tr("Show markers of a playback"), &ScreenControl::markers); }
       if (c->type == ControlType::Waveform) f.check(tr("Hide the ruler"), &ScreenControl::hideRuler);
       if (c->type == ControlType::Text) { auto* t = new QPlainTextEdit(q(c->text)); t->setMaximumHeight(90); t->setTabChangesFocus(true); f.put(tr("Text"), t); connect(t, &QPlainTextEdit::textChanged, t, [t, set = f.set<QString>(tr("Text"), [](ScreenControl& x, QString v) { x.text = v.toStdString(); }, true)] { set(t->toPlainText()); }); f.num(tr("Size"), &ScreenControl::fontSize, 6, 300); f.pick(tr("Alignment"), &ScreenControl::align, {tr("Left"), tr("Centre"), tr("Right")}); }

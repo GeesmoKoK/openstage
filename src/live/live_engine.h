@@ -74,6 +74,7 @@ class LiveEngine {
   bool fileMissing(const std::string& strip, int slot) const;                   // its audio file, instrument or impulse could not be loaded
   bool feedbackMuted(const std::string&) const;                                  // feedback protection has closed this strip
   void stripMeter(const std::string&, float peak[2]) const;
+  bool midiActive(const std::string& device, int channel) const;                 // something came in just now; "" and 0 = any
   std::vector<int> heldNotes(const std::string& keyboard) const;                 // "" = any
   // ---- transport, clock ----
   double tempo() const; void setTempo(double); bool playing() const; double beats() const;

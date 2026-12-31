@@ -175,6 +175,7 @@ void MainWindow::setMode(Mode m) {
   const bool wasFull = mode_ == FullMode; mode_ = m; int k = 0; for (auto* id : {"modeLayout", "modeEdit", "modePerform", "modeFull"}) action(id)->setChecked(k++ == int(m));
   stage->setMode(m == LayoutMode ? Workspace::LayoutMode : m == EditMode ? Workspace::EditMode : Workspace::PerformMode); arrange();
   if (m == FullMode) { showFullScreen(); if (QSettings().value("view/hidePointer").toBool()) stage->setCursor(Qt::BlankCursor); } else if (wasFull) { stage->unsetCursor(); maximized_ ? showMaximized() : showNormal(); }
+  for (auto* id : {"cut", "paste", "pasteAlias", "duplicate", "delete", "rename", "newPatch", "newSet", "setFromSelection", "combine", "moveAgain", "numberPatches", "skip", "audioStrip", "instrumentStrip", "addStrips", "metronomeStrip"}) action(id)->setEnabled(m < PerformMode);   // one wrong key must not take the patch away on stage
   if (m >= PerformMode) stage->setFocus();
 }
 void MainWindow::arrange() {

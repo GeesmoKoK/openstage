@@ -37,7 +37,7 @@ class MidiFx : public dsp::Base {
     }
     for (int i = 0; i < nq_; ++i) q_[i].at -= N_;
   }
-  void reset() override { nq_ = 0; std::memset(count_, 0, sizeof count_); std::memset(to_, 255, sizeof to_); }
+  void reset() override { nq_ = 0; std::memset(count_, 0, sizeof count_); std::memset(to_, 255, sizeof to_); std::memset(thru_, 0, sizeof thru_); }
  protected:
   struct Ev { double at; uint8_t st, d1, d2; uint32_t order; };
   virtual void run(const MidiBuf& in, const TransportInfo& t) = 0;
@@ -46,10 +46,13 @@ class MidiFx : public dsp::Base {
     if (at < N_) emit(e); else if (nq_ < (int)std::size(q_)) q_[nq_++] = e;
   }
   void out(const MidiEvent& e) { out(e.frame, e.status, e.d1, e.d2); }
-  void kill(const MidiEvent& e) { nq_ = 0; std::memset(to_, 255, sizeof to_); out(e); }
+  void kill(const MidiEvent& e) { nq_ = 0; std::memset(to_, 255, sizeof to_); std::memset(thru_, 0, sizeof thru_); out(e); }
+  // Does this note message go on as it is? A release does when its key did, whatever the switch says by now.
+  bool through(const MidiEvent& e, bool open) { bool& f = thru_[e.status & 15][e.d1 & 127]; if (isOn(e)) { f |= open; return open; } return std::exchange(f, false) || open; }
   float rnd() { rng_ = rng_ * 1664525u + 1013904223u; return (float)(rng_ >> 8) / 16777216.f; }
   double spb_ = 24000; int N_ = 0;
   uint8_t to_[16][128];            // key -> note it was turned into, 255 = none
+  bool thru_[16][128] = {};
   uint32_t rng_ = 1;
  private:
   static bool later(const Ev& a, const Ev& b) { return (int)a.at != (int)b.at ? a.at > b.at : a.order > b.order; }
@@ -147,8 +150,9 @@ class Chord : public MidiFx, public ChordApi {
       const MidiEvent e = in.ev[i];
       if (isKill(e)) { kill(e); for (auto& c : act_) for (auto& x : c) x = kNone; continue; }
       if (!isOn(e) && !isOff(e)) { out(e); continue; }
-      if (e.d1 < pi(1) || e.d1 > pi(2)) { out(e); continue; }
-      uint64_t& a = act_[e.status & 15][e.d1];
+      uint64_t& a = act_[e.status & 15][e.d1]; const bool away = e.d1 < pi(1) || e.d1 > pi(2);
+      if (through(e, away && (isOn(e) || a == kNone))) out(e);
+      if (away && isOn(e)) continue;
       const int ch = e.status & 15; const double strum = p(3) * 0.001 * sr_;
       play(a, e, 0x80 | ch, 0, strum);
       a = kNone;
@@ -186,7 +190,7 @@ class NoteRepeat : public MidiFx {
     for (int i = 0; i < in.n; ++i) {
       const MidiEvent e = in.ev[i];
       if (isKill(e)) { kill(e); continue; }
-      if ((!isOn(e) && !isOff(e)) || pb(6)) out(e);
+      if ((!isOn(e) && !isOff(e)) || through(e, pb(6))) out(e);
       if (!isOn(e)) continue;
       const double step = syncBeats(pi(0)) > 0 ? syncBeats(pi(0)) * spb_ : p(1) * 0.001 * sr_;
       float v = e.d2; const int ch = e.status & 15;
@@ -270,7 +274,7 @@ class Arp : public MidiFx {
     add("Latch Mode", "", 0, 2, 0, true, 3);     // what a key does to latched notes: start anew, transpose them, join them
     add("Clear", "", 0, 1, 0, true, 2); add("Delete Last", "", 0, 1, 0, true, 2);   // latched notes; they spring back
   }
-  void reset() override { MidiFx::reset(); nh_ = 0; pedal_ = false; k_ = 0; next_ = -1; }
+  void reset() override { MidiFx::reset(); nh_ = 0; pedal_ = false; down_ = 0; k_ = 0; next_ = -1; }
  protected:
   struct Key { uint8_t note, vel, ch; bool down; };
   void run(const MidiBuf& in, const TransportInfo& t) override {
@@ -285,12 +289,15 @@ class Arp : public MidiFx {
     double from = 0;
     for (int i = 0; i < in.n; ++i) {
       const MidiEvent& e = in.ev[i];
-      if (!pb(RUN)) { out(e); continue; }
+      const bool pedal = (e.status & 0xF0) == 0xB0 && e.d1 == 64;
+      if (!pb(RUN)) { if (isKill(e)) { kill(e); down_ = 0; pedal_ = false; continue; } if (isOn(e) || isOff(e)) through(e, true); if (pedal) { pedal_ = e.d2 >= 64; const auto bit = (uint16_t)(1 << (e.status & 15)); down_ = (uint16_t)(pedal_ ? down_ | bit : down_ & ~bit); } out(e); continue; }
+      if (isOff(e) && through(e, false)) out(e);   // pressed before Run was switched on
+      if (pedal && e.d2 < 64 && down_ >> (e.status & 15) & 1) { down_ = (uint16_t)(down_ & ~(1 << (e.status & 15))); out(e); }
       steps(from, e.frame); from = e.frame;
-      if (isKill(e)) { kill(e); nh_ = 0; }
+      if (isKill(e)) { kill(e); nh_ = 0; down_ = 0; }
       else if (isOn(e)) press(e);
       else if (isOff(e)) { for (int k = 0; k < nh_; ++k) if (h_[k].note == e.d1 && h_[k].down) h_[k].down = false; drop(); }
-      else if ((e.status & 0xF0) == 0xB0 && e.d1 == 64) { pedal_ = e.d2 >= 64; drop(); }
+      else if (pedal) { pedal_ = e.d2 >= 64; drop(); }
       else out(e);
     }
     if (pb(RUN)) steps(from, N_); else nh_ = 0;
@@ -349,7 +356,8 @@ class Arp : public MidiFx {
     out(f, 0x90 | k.ch, n, std::max(1, (int)std::lround((pi(VEL) ? pi(VEL) : k.vel) * lvl)));
     out(f + div() * spb_ * p(GATE) * 0.01, 0x80 | k.ch, n, 0);
   }
-  Key h_[32]; int nh_ = 0; bool pedal_ = false; double org_ = 0, b0_ = 0, next_ = -1, div_ = 0; long k_ = 0, idx_ = 0, pat_ = 0;
+  Key h_[32]; int nh_ = 0; bool pedal_ = false; uint16_t down_ = 0;   // channels whose pedal the instrument has seen go down
+   double org_ = 0, b0_ = 0, next_ = -1, div_ = 0; long k_ = 0, idx_ = 0, pat_ = 0;
 };
 }  // namespace
 
