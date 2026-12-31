@@ -1,4 +1,4 @@
-; iscc /DAppVer=0.4.0 /DTree=<installed tree> /DOut=<output dir> openstage.iss
+; iscc /DAppVer=0.5.0 /DTree=<installed tree> /DOut=<output dir> openstage.iss
 [Setup]
 AppId={{A8055827-B1F7-4D78-8142-07994D1D957D}
 AppName=OpenStage
