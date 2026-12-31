@@ -61,7 +61,9 @@ int dupFd(int fd) { return _dup(fd); }
 int openFd(const std::string& path) {
   std::wstring w((size_t)MultiByteToWideChar(CP_UTF8, 0, path.data(), (int)path.size(), nullptr, 0), 0);
   MultiByteToWideChar(CP_UTF8, 0, path.data(), (int)path.size(), w.data(), (int)w.size());
-  return _wopen(w.c_str(), _O_RDONLY | _O_BINARY | _O_NOINHERIT);
+  const HANDLE h = CreateFileW(w.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);   // a file that plays can be deleted or replaced
+  if (h == INVALID_HANDLE_VALUE) { errno = ENOENT; return -1; }
+  const int fd = _open_osfhandle((intptr_t)h, _O_RDONLY | _O_BINARY); if (fd < 0) CloseHandle(h); return fd;
 }
 FileInfo infoOf(int fd) { struct _stat64 st {}; if (_fstat64(fd, &st) != 0) return {}; return {(st.st_mode & _S_IFREG) != 0, st.st_size, (long long)st.st_mtime}; }
 ssize_t readAt(int fd, void* out, size_t n, int64_t at) {
@@ -302,8 +304,8 @@ struct WavWriter : AudioWriter {
   bool write(const float* x, size_t n) override {
     size_t ns = n * spec.channels;
     if (spec.floatPcm) {
-      framesWritten += drwav_write_pcm_frames(&w, n, x);
-      return true;
+      const auto done = drwav_write_pcm_frames(&w, n, x); framesWritten += done;
+      return done == n;   // short: the disk is full
     }
     int bytes = spec.bits / 8;
     tmp.resize(ns * bytes);
@@ -314,8 +316,8 @@ struct WavWriter : AudioWriter {
       int32_t s = (int32_t)v;
       for (int b = 0; b < bytes; ++b) tmp[i * bytes + b] = (uint8_t)((uint32_t)s >> (8 * b));
     }
-    framesWritten += drwav_write_pcm_frames(&w, n, tmp.data());
-    return true;
+    const auto done = drwav_write_pcm_frames(&w, n, tmp.data()); framesWritten += done;
+    return done == n;
   }
   bool close() override {
     if (open) { drwav_uninit(&w); open = false; }

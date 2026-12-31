@@ -195,6 +195,11 @@ void paintControl(QPainter& p, const ScreenControl& c, const ControlView& v) {
       p.setPen(pen(track, 2)); p.setBrush(stage); p.drawRect(r.adjusted(1, 1, -1, -1)); p.fillRect(QRectF(r.left() + 1, r.top() + 1, 5, r.height() - 2), col);
       const bool two = c.lines > 1 && c.h > 50 && !v.label.isEmpty(); const double h = two ? c.h * 0.3 : 0;
       if (two) label(p, {r.left() + 16, r.top() + 6, r.width() - 24, h}, v.label, dim, h * 0.6, Qt::AlignLeft | Qt::AlignVCenter);
+      if (v.wrap) {   // the largest letters with which all of it fits
+        const QRectF box(r.left() + 16, r.top() + h + 6, r.width() - 24, r.height() - h - 12); auto f = p.font(); int px = 40;
+        for (;; --px) { f.setPixelSize(px); const auto need = QFontMetricsF(f).boundingRect(box, Qt::AlignLeft | Qt::TextWordWrap, v.text); if (px <= 11 || (need.height() <= box.height() && need.width() <= box.width())) break; }
+        p.save(); p.setClipRect(box); p.setFont(f); p.setPen(v.textColor); p.drawText(box, Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap, v.text); p.restore(); break;
+      }
       label(p, {r.left() + 16, r.top() + h, r.width() - 24, r.height() - h}, v.text, v.textColor, std::min(64., (r.height() - h) * 0.52), Qt::AlignLeft | Qt::AlignVCenter, true); break;
     }
     case ControlType::Progress: p.setPen(pen(track, 2)); p.setBrush(stage); p.drawRect(r.adjusted(1, 1, -1, -1)); p.fillRect(QRectF(r.left() + 5, r.top() + 5, (r.width() - 10) * val, r.height() - 10), QColor(col.red(), col.green(), col.blue(), 150));

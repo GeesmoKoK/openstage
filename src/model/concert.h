@@ -64,6 +64,7 @@ struct Strip {
   bool volumeCc = true, panCc = true, expressionCc = true;
   // external instrument
   std::string midiOut; int midiOutChannel = 1; int program = -1, bankMsb = -1, bankLsb = -1;
+  std::string text;                 // notes
   bool filterSysEx = true; std::string midiFile;   // sent when the patch is chosen
   // files
   std::string file;                 // .cst name inside the patch
@@ -73,7 +74,7 @@ struct Strip {
 enum class Action {
   None, CurrentProgram, NextPatch, PrevPatch, Plus10, Minus10, NextSet, PrevSet, PatchName, SetName, ConcertName, Tuner, MasterTuning,
   MasterMute, TapTempo, Metronome, BeatClock, BeatCount, MidiDisplay, Panic, CpuLoad, Record, PlayStop, Play, Stop, Continue,
-  ComparePatch, CurrentTime, SmartTab, LinkPeers, LinkQuantum, OctaveUp, OctaveDown, ShowPlugin, ImagePage, Tempo, NextPage, PrevPage, Count
+  ComparePatch, CurrentTime, SmartTab, LinkPeers, LinkQuantum, OctaveUp, OctaveDown, ShowPlugin, ImagePage, Tempo, NextPage, PrevPage, PatchNotes, Count
 };
 enum class StripParam { Volume, Pan, Mute, Solo, Expression, SendLevel, MidiCc, Program };   // Program: of an external instrument
 

@@ -1,6 +1,7 @@
 // Concert and patch bundles: folders of property lists. What the samples prove is read and written; the rest stays as it was.
 #include "concert_file.h"
 #include "sonora/dsp_api.h"
+#include <iterator>
 #include <QFile>
 #include <QString>
 #include <algorithm>
@@ -519,6 +520,21 @@ static void carryPatches(const fs::path& from, const fs::path& to, const Writer&
 }
 
 // Builds the bundle in a sibling folder and puts it in place; the old one goes only when the new one stands.
+static bool sameFile(const fs::path& a, const fs::path& b) {
+  std::error_code e; if (fs::equivalent(a, b, e)) return true;
+  if (!fs::is_regular_file(b, e) || fs::file_size(a, e) != fs::file_size(b, e) || e) return false;
+  std::ifstream x(a, std::ios::binary), y(b, std::ios::binary); return x && y && std::equal(std::istreambuf_iterator<char>(x), {}, std::istreambuf_iterator<char>(y));
+}
+// For a bundle that cannot be renamed, as on Windows while one of its files is playing: file by file. False: tmp still has all that is not in place.
+static bool mergeInto(const fs::path& tmp, const fs::path& target) {
+  std::error_code e; std::set<fs::path> all; std::vector<fs::path> files, extra;
+  for (fs::recursive_directory_iterator i(tmp, e), end; !e && i != end; i.increment(e)) { const auto rel = i->path().lexically_relative(tmp); all.insert(rel); if (!i->is_directory(e)) files.push_back(rel); else fs::create_directories(target / rel, e); }
+  if (e) return false;
+  for (auto& f : files) if (!sameFile(tmp / f, target / f)) { fs::rename(tmp / f, target / f, e); if (e) return false; }
+  for (fs::recursive_directory_iterator i(target, e), end; !e && i != end; i.increment(e)) if (const auto rel = i->path().lexically_relative(target); !all.count(rel)) extra.push_back(i->path());
+  for (auto& x : extra) { std::error_code no; fs::remove_all(x, no); }
+  return true;
+}
 static bool replace(const std::string& path, const char* mark, std::string* error, const std::function<bool(const fs::path& tmp)>& build) {
   std::error_code e; fs::path target = fs::weakly_canonical(fs::path(path), e); if (e || path.empty()) return fail(error, "cannot write to " + path);
   if (!target.has_filename()) target = target.parent_path();
@@ -528,7 +544,10 @@ static bool replace(const std::string& path, const char* mark, std::string* erro
   if (!fs::create_directory(tmp, e)) return fail(error, "cannot write in " + target.parent_path().string());
   bool ok = false;
   try { ok = build(tmp); } catch (const std::exception& x) { fail(error, x.what()); }
-  if (ok && there) { fs::rename(target, old, e); if (e) ok = fail(error, "cannot replace " + target.string() + ": " + e.message()); }
+  if (ok && there) { fs::rename(target, old, e); if (e) {
+    if (mergeInto(tmp, target)) { fs::remove_all(tmp, e); return true; }
+    return fail(error, "cannot replace " + target.string() + ": " + e.message() + ". The new version is in " + tmp.string());   // kept: the old one may be half replaced
+  } }
   if (ok) {
     fs::rename(tmp, target, e);
     if (e) { ok = fail(error, "cannot put the new version in place: " + e.message()); if (there) { std::error_code x; fs::rename(old, target, x); if (x) fail(error, "the previous version is in " + old.string()); } }

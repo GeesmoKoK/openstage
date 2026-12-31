@@ -14,7 +14,7 @@ using namespace sonora;
 
 class Loopback : public dsp::Base, public LoopbackApi, private GroupMember {
  public:
-  enum { REC, PLAY, MODE, REV, UNDO, CLEAR, BARS, SYNC, FADETIME, SPEED, LEVEL, MONITOR, FEEDBACK, FROM, GROUP, FADE, ONSELECT, ONCLOCK, TEMPO };
+  enum { REC, PLAY, MODE, REV, UNDO, CLEAR, BARS, SYNC, FADETIME, SPEED, LEVEL, MONITOR, FEEDBACK, FROM, GROUP, FADE, ONSELECT, ONCLOCK, TEMPO, SNAP };
   static constexpr int kMaxSec = 180, kC = 1024, kXf = 256;
   Loopback() {
     add("Record", "", 0, 1, 0, true, 2); add("Play", "", 0, 1, 0, true, 2);
@@ -22,7 +22,7 @@ class Loopback : public dsp::Base, public LoopbackApi, private GroupMember {
     add("Reverse", "", 0, 1, 0, true, 2); add("Undo", "", 0, 1, 0, true, 2);  // 1 = without the last layer
     add("Clear", "", 0, 1, 0, true, 2);
     add("Length", "bars", 0, 64, 0, true, 65);                       // 0 = until Record is pressed again
-    add("Sync", "", 0, 1, 1, true, 2);                               // actions fall on bar lines while the transport runs
+    add("Sync", "", 0, 1, 1, true, 2);                               // actions wait for Snap To while the transport runs
     add("Fade Out", "s", 0, 20, 0); add("Speed", "%", 25, 200, 100); add("Loop Level", "dB", -60, 6, 0);
     add("Monitor", "", 0, 1, 1, true, 2); add("Feedback", "%", 0, 100, 100);  // of the older layers on each pass
     add("Play From", "", 0, 2, 0, true, 3);                          // start, where it stopped, as if it had never stopped
@@ -30,6 +30,7 @@ class Loopback : public dsp::Base, public LoopbackApi, private GroupMember {
     add("Fade", "", 0, 1, 0, true, 2);                               // down to silence in the time of Fade Out, then stop; off again brings it back
     for (const char* n : {"On Select", "On Clock Start"}) add(n, "", 0, 4, 0, true, 5);   // nothing, clear, play, record, clear and record
     add("Set Tempo", "", 0, 1, 0, true, 2);                          // the first take without Sync and Length sets the tempo and starts the clock
+    add("Snap To", "", 0, 3, 2, true, 4);                            // with Sync: at once, beat, bar, end of the loop
   }
   ~Loopback() override { leave(); }
   void onPrepare() override {
@@ -90,7 +91,13 @@ class Loopback : public dsp::Base, public LoopbackApi, private GroupMember {
     const double spb = sr_ * 60 / std::max(1.0, t.bpm), bar = t.tsNum * 4.0 / std::max(1, t.tsDen);
     shownBar_ = pb(SYNC) ? bar * 60 / bpm_ * p(SPEED) * 0.01 : 0;
     int64_t due = !pend_ ? -1 : 0;
-    if (pend_ && !(pend_ == pStop && st_ != Recording) && pb(SYNC) && t.playing) due = std::llround((std::ceil(t.ppq / bar - 1e-6) * bar - t.ppq) * spb);
+    if (pend_ && !(pend_ == pStop && st_ != Recording) && pb(SYNC) && t.playing && pi(SNAP)) {
+      const double step = std::fabs(p(SPEED)) * 0.01;
+      if (pi(SNAP) == 3 && len_ > 0 && (st_ == Playing || st_ == Overdubbing)) {   // where the loop starts again
+        const double left = pb(REV) ? pos_ : (double)len_ - pos_; const bool there = pb(REV) ? pos_ >= (double)len_ - step : pos_ < step;
+        due = there ? 0 : pb(REV) ? (int64_t)std::floor(left / step) + 1 : (int64_t)std::ceil(left / step);
+      } else { const double unit = pi(SNAP) == 1 ? 4.0 / std::max(1, t.tsDen) : pi(SNAP) == 3 && pi(BARS) ? pi(BARS) * bar : bar; due = std::llround((std::ceil(t.ppq / unit - 1e-6) * unit - t.ppq) * spb); }
+    }
     const int64_t want = pi(BARS) ? std::min<int64_t>(std::llround(pi(BARS) * bar * spb), maxLen()) : maxLen();
     const float lev = dsp::dB2lin(p(LEVEL)), up = 1.f / 192, fd = p(FADETIME) > 0 ? 1.f / std::max(192.f, p(FADETIME) * (float)sr_) : 1.f / (4 * (float)sr_), fb = p(FEEDBACK) * 0.01f;
     const bool mon = pb(MONITOR), rev = pb(REV), rep = pi(MODE) == 1; const double sp = p(SPEED) * 0.01; const bool unity = std::fabs(sp - 1) < 1e-4;

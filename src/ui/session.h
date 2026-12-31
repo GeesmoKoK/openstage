@@ -79,6 +79,7 @@ class Session : public QObject {
   float master();
   void touch(const Mapping& m) { emit touched(m); }
   QString mappingName(const Mapping&);
+  void newState(const std::string& strip, int slot, Bytes state);   // what a plug-in holds now, also for the steps of undo made while it held the same
   void captureStates();                               // hosted plug-ins -> document
   void captureAll() { captureStates(); engine.keepValues(); }   // and what mapped controls changed: before copying or writing
   void selectNodes(const QStringList&);               // all that are selected in the list; node() is the one shown
@@ -126,7 +127,7 @@ class Session : public QObject {
   QTimer tick_, auto_, ports_;
   std::unique_ptr<sonora::IMidiDriver> midi_;
   struct Due { double at; std::string port; std::vector<uint8_t> data; };
-  std::deque<Due> toSend_; size_t sendBytes_ = 0; QStringList declined_; std::map<std::string, std::string> placed_;   // see writeConcert
+  std::deque<Due> toSend_; size_t sendBytes_ = 0; QStringList off_, declined_; std::map<std::string, std::string> placed_;   // see writeConcert
   QTimer sender_; QStringList entered_; void sendDue(); void dropSending(); void sendFiles();
   QStringList inputs_, outputs_;
   QStringList nodes_; int askedIn_ = 0, askedOut_ = 0; bool channelsLook_ = true, moved_ = false, audioWanted_ = false; QString autosaved_;   // file of this run, empty = none

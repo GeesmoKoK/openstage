@@ -176,7 +176,7 @@ struct Graph {
   std::shared_ptr<StripState> master; int tuner = -1;   // entry the tuner hears: the first audio strip of the patch, else of its set or the concert
 };
 
-struct In { enum Kind : uint8_t { Midi, Direct, StripCc, Panic } kind = Midi; int16_t port = -1; uint8_t st = 0, d1 = 0, d2 = 0; int strip = 0, cc = 0; float v = 0; int64_t t = 0; int frame = 0; };
+struct In { enum Kind : uint8_t { Midi, Direct, StripCc, Panic, Gone } kind = Midi; int16_t port = -1; uint8_t st = 0, d1 = 0, d2 = 0; int strip = 0, cc = 0; float v = 0; int64_t t = 0; int frame = 0; };
 struct Up { enum Kind : uint8_t { Monitor, Learn, Act, Select } kind; int16_t port; uint8_t st, d1, d2; bool used; Action a; float v; int bank; int64_t t; };
 struct MOut { int16_t port; uint8_t n, b[3]; };
 struct Pair { float l, r; };
@@ -198,6 +198,8 @@ struct LiveEngine::Impl : AudioCallback {
   std::atomic<int> recOut{0}, tunerInput{-1}, sounding{0}; std::atomic<uint32_t> blocks{0}, dropped{0};
   std::atomic<float> cpuA{0}, masterPeak[2]{};
   std::atomic<uint16_t> keys[kPorts][128];                       // bit per channel
+  uint16_t pedal[kPorts] = {};                                   // sustain pedals that are down; audio thread
+  std::atomic<bool> recLost{false};                              // the file cannot be written any more
   std::atomic<int64_t> lastMidi{0};
   std::atomic_flag rendering = ATOMIC_FLAG_INIT;
   double sr = 48000; int maxBlock = 512; bool offline = false;    // change only while nothing renders
@@ -736,6 +738,12 @@ struct LiveEngine::Impl : AudioCallback {
     for (auto& p : keys) for (auto& k : p) k.store(0, std::memory_order_relaxed);
     std::memset(side, 0, sizeof side);
   }
+  void gone(int port, int frame) {
+    if (port < 0) return;
+    for (int n = 0; n < 128; ++n) if (const uint16_t k = keys[port][n].exchange(0, std::memory_order_relaxed)) for (int c = 0; c < 16; ++c) if (k >> c & 1) noteOff(port, c, n, 64, frame);
+    for (int c = 0; c < 16; ++c) if (pedal[port] >> c & 1) controller(port, c, 64, 0, frame, false);
+    pedal[port] = 0;
+  }
   // One message for the screen controls. True = it belongs to a control and must not reach the strips.
   bool controls(const In& i, int64_t t) {
     const int st = i.st & 0xF0, ch = i.st & 15; bool taken = false, known = false;
@@ -802,6 +810,7 @@ struct LiveEngine::Impl : AudioCallback {
     curFrame = frame;
     if (i.kind == In::StripCc) { stripCc(i, frame); return; }
     if (i.kind == In::Panic) { panic(); return; }
+    if (i.kind == In::Gone) { gone(i.port, frame); return; }
     if (i.st >= 0xF0) { clock(i, samples + frame); if (i.st != 0xF8) up.push({Up::Monitor, i.port, i.st, i.d1, i.d2, true, Action::None, 0, 0, i.t}); return; }
     const int st = i.st & 0xF0, ch = i.st & 15; const bool on = st == 0x90 && i.d2, off = st == 0x80 || (st == 0x90 && !i.d2);
     lastMidi.store(i.t, std::memory_order_relaxed);
@@ -814,6 +823,7 @@ struct LiveEngine::Impl : AudioCallback {
       for (auto& e : g->e) if (!e.tail && !taken && !e.g->fTouch) for (int k = 0; k < e.g->st->nHeld; ++k) if (const Held& h = e.g->st->held[k]; h.port == i.port && h.ch == ch && h.note == i.d1) push(*e.g->st, 0xA0 | (h.outSt & 15), h.out, i.d2, frame);
     }
     else if (st == 0xB0) {
+      if (i.d1 == 64 && i.port >= 0) { auto& p = pedal[i.port]; p = (uint16_t)(i.d2 >= 64 ? p | 1 << ch : p & ~(1 << ch)); }
       const bool prog = g->progChannel == 0 || g->progChannel == ch + 1;
       if (prog && (i.d1 == 0 || i.d1 == 32)) { (i.d1 ? bankLsb : bankMsb)[ch] = i.d2; bankSeen[ch] = true; }
       else controller(i.port, ch, i.d1, i.d2 / 127.f, frame, taken);
@@ -1149,8 +1159,8 @@ struct LiveEngine::Impl : AudioCallback {
     if (!on) { kept.clear(); keptMix.clear(); }
   }
   void record(bool on) {
-    if (on == recOn) return;
     if (!on) { recOn = false; if (recTh.joinable()) recTh.join(); return; }
+    if (recOn) return;
     namespace fs = std::filesystem; std::error_code ec;
     std::string dir = set.recordDir.empty() ? QStandardPaths::writableLocation(QStandardPaths::MusicLocation).toStdString() + "/OpenStage" : set.recordDir;
     fs::create_directories(fsPath(dir), ec);
@@ -1162,13 +1172,13 @@ struct LiveEngine::Impl : AudioCallback {
     if (!f) { recPath.clear(); return; }
     for (Pair p; rec.pop(p);) {}
     if (recTh.joinable()) recTh.join();
-    recOn = true; err.clear();
+    recOn = true; recLost = false; err.clear();
     recTh = std::thread([this, f] {
-      std::vector<Pair> b(8192);
+      std::vector<Pair> b(8192); auto put = [&](size_t n) { if (n && !recLost && !f->write(&b[0].l, n)) { recLost = true; recOn = false; } };
       for (bool more = true; more;) {
         more = recOn; const uint32_t was = blocks; size_t n = 0;
-        do { for (n = 0; n < b.size() && rec.pop(b[n]);) ++n; if (n) f->write(&b[0].l, n); } while (n);
-        if (!more) { for (int k = 0; k < 20 && blocks == was && rendering.test(); ++k) std::this_thread::sleep_for(std::chrono::milliseconds(1)); for (n = 0; n < b.size() && rec.pop(b[n]);) ++n; if (n) f->write(&b[0].l, n); }
+        do { for (n = 0; n < b.size() && rec.pop(b[n]);) ++n; put(n); } while (n);
+        if (!more) { for (int k = 0; k < 20 && blocks == was && rendering.test(); ++k) std::this_thread::sleep_for(std::chrono::milliseconds(1)); for (n = 0; n < b.size() && rec.pop(b[n]);) ++n; put(n); }
         else std::this_thread::sleep_for(std::chrono::milliseconds(20));
       }
       f->close();
@@ -1204,6 +1214,8 @@ std::string LiveEngine::currentPatch() const { return d->cur; }
 std::string LiveEngine::pendingPatch() const { return d->pend; }
 LiveSettings& LiveEngine::settings() { return d->set; }
 
+void LiveEngine::release(const std::string& port) { In i; i.kind = In::Gone; i.port = (int16_t)d->ports.id(port); i.t = d->offline ? 0 : nowNs(); d->evq.push(i); }
+void LiveEngine::captured(const std::string& strip, int slot, const Bytes& state) { if (auto i = d->instOf(strip, slot)) i->state = state; }
 void LiveEngine::midi(const MidiIn& m) { midi(m, d->offline ? 0 : nowNs()); }
 void LiveEngine::midi(const MidiIn& m, int64_t t) {
   if (m.status < 0x80) return;
@@ -1252,7 +1264,7 @@ std::string LiveEngine::controlTarget(const std::string& uid) const {
   if (m.m.kind == Mapping::DoAction) {
     static const char* names[] = {"", "Current Program", "Next Patch", "Previous Patch", "Patch +10", "Patch -10", "Next Set", "Previous Set", "Patch Name", "Set Name",
       "Concert Name", "Tuner", "Master Tuning", "Master Mute", "Tap Tempo", "Metronome", "Beat Clock", "Beat Count", "MIDI Activity", "Panic", "CPU Load", "Record", "Play/Stop", "Play", "Stop",
-      "Continue", "Compare Patch", "Current Time", "Smart Tab", "Link Peers", "Link Quantum", "Octave Up", "Octave Down", "Show Plug-in", "Image Page", "Tempo", "Next Page", "Previous Page"};
+      "Continue", "Compare Patch", "Current Time", "Smart Tab", "Link Peers", "Link Quantum", "Octave Up", "Octave Down", "Show Plug-in", "Image Page", "Tempo", "Next Page", "Previous Page", "Patch Notes"};
     static_assert(sizeof names / sizeof *names == (size_t)Action::Count, "a name for every action");
     return names[std::clamp((int)m.m.action, 0, (int)Action::Count - 1)];
   }
@@ -1274,6 +1286,7 @@ std::string LiveEngine::controlText(const std::string& uid) const {
     const auto p = d->path(); const Action a = m.m.action;
     switch (a) {
       case Action::PatchName: return p.empty() ? "" : p.back()->name;
+      case Action::PatchNotes: return p.empty() ? "" : p.back()->text;
       case Action::SetName: return p.size() > 1 && p[1]->kind == Node::Set ? p[1]->name : "";
       case Action::ConcertName: return p.empty() ? "" : p[0]->name;
       case Action::CurrentProgram: return p.empty() || !p.back()->hasProgram ? "-" : std::to_string(p.back()->program + d->set.programBase);
@@ -1422,6 +1435,7 @@ PlaybackInfo LiveEngine::playback(const std::string& strip, int slot) const {
 }
 
 void LiveEngine::poll() {
+  if (d->recLost && d->recTh.joinable()) { d->recTh.join(); d->recLost = false; d->err = "the disk is full or the drive is gone. What was recorded so far is kept"; }
   d->syncSettings();
   if (!d->offline && !(d->drv && d->drv->isRunning())) {   // no device: the clock, controls and MIDI go on without sound
     float a[512], b[512]; float* o[2] = {a, b};

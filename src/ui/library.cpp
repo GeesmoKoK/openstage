@@ -224,7 +224,7 @@ bool LibraryView::loadStrip(QTreeWidgetItem* i) {
   const auto n = sound(i); if (!n) return false;
   Strip* from = nullptr; for (auto& x : n->strips) if (x->type == to->type) { from = x.get(); break; }
   if (!from) return false;
-  const std::string id = to->uid;
+  const std::string id = to->uid; s_.captureStates();
   s_.edit(tr("Load %1").arg(q(n->name)), [&] {
     std::function<void(Node&)> walk = [&](Node& k) { for (auto& [_, v] : k.mappings) std::erase_if(v, [&](auto& m) { return m.kind == Mapping::Plugin && m.strip == id; }); for (auto& c : k.children) walk(*c); }; walk(s_.root());
     auto* t = findStrip(s_.root(), id); t->aliasOf.clear(); t->instrument = from->instrument; t->midiFx = from->midiFx; t->audioFx = from->audioFx; t->icon = from->icon; t->name = n->strips.size() == 1 ? n->name : from->name;

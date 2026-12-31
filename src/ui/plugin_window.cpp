@@ -46,7 +46,7 @@ QStringList valueNames(const std::string& id, const std::string& param) {
     {"sonora.rotary/Speed", "Stopped|Slow|Fast"}, {"sonora.piano/Type", "Piano|Electric"}, {"sonora.autotune/Key", "C|C#|D|D#|E|F|F#|G|G#|A|A#|B"}, {"sonora.autotune/Scale", "Chromatic|Major|Minor|Harmonic minor|Major pentatonic|Minor pentatonic|Dorian|Mixolydian|Blues|Own notes"},
     {"sonora.vocoder/Carrier", "Saw inside|Side chain|Noise"}, {"sonora.synth/Arp Mode", "Up|Down|Up and down|Random|As played"}, {"sonora.organ/Perc Harmonic", "2nd|3rd"}, {"sonora.organ/Perc Decay", "Fast|Slow"}, {"sonora.filter/Mode", "Low 12|Low 24|High 12|High 24|Band|Notch|Peak|All-pass|Ladder"},
     {"sonora.testtone/Waveform", "Sine|Square|Saw|Triangle|Sweep|White|Pink|Brown|Impulse|Silence"}, {"sonora.noisegen/Color", "White|Pink|Brown|Blue"}, {"sonora.metronome/Sound", "Click|Wood|Hat|Beep"}, {"sonora.spectrum/Channel", "Mid|Left|Right|Side"},
-    {"osg.playback/Snap", "Off|Beat|Bar|Cycle|Marker"}, {"osg.playback/Play From", "Start|Where it stopped|Current marker|With the clock"}, {"osg.playback/Keys", "Off|Any key plays|Keys pick markers"}, {"osg.loopback/Mode", "Overdub|Replace"}, {"osg.loopback/On Select", "Nothing|Clear|Play|Record|Clear and record"}, {"osg.loopback/On Clock Start", "Nothing|Clear|Play|Record|Clear and record"}, {"osg.loopback/Play From", "Start|Where it stopped|As if never stopped"},
+    {"osg.playback/Snap", "Off|Beat|Bar|Cycle|Marker"}, {"osg.playback/Play From", "Start|Where it stopped|Current marker|With the clock"}, {"osg.playback/Keys", "Off|Any key plays|Keys pick markers"}, {"osg.loopback/Mode", "Overdub|Replace"}, {"osg.loopback/Snap To", "Off|Beat|Bar|Loop"}, {"osg.loopback/On Select", "Nothing|Clear|Play|Record|Clear and record"}, {"osg.loopback/On Clock Start", "Nothing|Clear|Play|Record|Clear and record"}, {"osg.loopback/Play From", "Start|Where it stopped|As if never stopped"},
     {"osg.random/Event", "Velocity|Note|Timing|Pitch bend|Aftertouch|Controller"}, {"osg.random/Direction", "Both|Up|Down"}, {"osg.arp/Order", "Up|Down|Up and down|Down and up|Outside in|Random|As played|Chord"}, {"osg.velocity/Mode", "Compress|Add and scale|Range"}, {"osg.chord/Mode", "One chord|A chord per key"}, {"osg.arp/Start On", "The key|The next step"}, {"osg.arp/Latch Mode", "Start anew|Transpose|Add"}, {"osg.transpose/Root", "C|C#|D|D#|E|F|F#|G|G#|A|A#|B"}};
   const char* n = v.value(key); return n ? t(n) : QStringList();
 }
@@ -297,7 +297,7 @@ void PluginWindow::loadPreset(const QString& name) {
 }
 void PluginWindow::apply(const QJsonObject& o, const QString& title) {
   const QByteArray state = QByteArray::fromBase64(o["state"].toString().toLatin1());
-  s_.edit(title, [&] {
+  s_.captureStates(); s_.edit(title, [&] {
     auto* y = s_.slot(strip_.toStdString(), slot_); if (!y) return; y->params.clear(); y->preset = o["preset"].toString().toStdString(); y->file = o["file"].toString().toStdString(); y->state.assign(state.begin(), state.end());
     if (proc_ && id_.rfind("vst3:", 0) != 0) for (int i = 0; i < proc_->paramCount(); ++i) { const auto p = proc_->paramInfo(i); proc_->setParam(p.id, p.def); }
     const auto ps = o["params"].toObject(); for (auto i = ps.begin(); i != ps.end(); ++i) { const float val = float(i.value().toDouble()); y->params[i.key().toInt()] = val; if (proc_) proc_->setParam(i.key().toInt(), val); }

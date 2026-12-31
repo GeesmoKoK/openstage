@@ -27,6 +27,7 @@ class RtMidiDriver : public sonora::IMidiDriver {
       const int n = portOf(p->midi, id, "in:");
       if (n < 0) return false;
       p->midi.setCallback(onMessage, p.get());
+      p->midi.setAutoReconnect(true);   // a USB device pulled out and put back at once keeps its name: we would not notice (Linux)
       p->midi.ignoreTypes(false, false, true);  // sysex and clock pass, active sensing does not
       p->midi.openPort((unsigned)n, "OpenStage in");
       if (!p->midi.isPortOpen()) return false;
@@ -88,6 +89,7 @@ class RtMidiDriver : public sonora::IMidiDriver {
       o->setErrorCallback(onError);
       const int n = portOf(*o, id, "out:");
       if (n < 0) return nullptr;
+      o->setAutoReconnect(true);
       o->openPort((unsigned)n, "OpenStage out");
       if (!o->isPortOpen()) return nullptr;
       return (outs_[id] = std::move(o)).get();

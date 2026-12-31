@@ -62,7 +62,7 @@ void SlotButton::paintEvent(QPaintEvent*) {
 }
 void SlotButton::choose(const std::string& id, const QString& name) {
   int where = slot;
-  s_.edit(tr("Insert %1").arg(name), [&] {
+  s_.captureStates(); s_.edit(tr("Insert %1").arg(name), [&] {
     Strip* st = findStrip(s_.root(), strip); if (!st) return; Slot n; n.id = id; n.name = name.toStdString();
     if (const Slot* old = s_.slot(strip, slot); old && old->id == "foreign") n.state = old->state;   // the original block stays in the file
     if (slot < 0) { st->instrument = n; return; }
@@ -74,10 +74,10 @@ void SlotButton::choose(const std::string& id, const QString& name) {
 void SlotButton::bypass() { if (s_.slot(strip, slot)) s_.edit(tr("Bypass"), [&] { auto* x = s_.slot(strip, slot); x->bypass = !x->bypass; }); Mapping m; m.kind = Mapping::Plugin; m.strip = strip; m.slot = slot; m.paramId = -1; s_.touch(m); }
 void SlotButton::clear() {
   if (!s_.slot(strip, slot)) return;
-  s_.edit(tr("Remove %1").arg(q(s_.slot(strip, slot)->name)), [&] { Strip* st = findStrip(s_.root(), strip); if (slot < 0) st->instrument = {}; else { auto& v = slot >= 100 ? st->midiFx : st->audioFx; v.erase(v.begin() + slot % 100); s_.shiftSlots(strip, slot, -1, slot); } });
+  s_.captureStates(); s_.edit(tr("Remove %1").arg(q(s_.slot(strip, slot)->name)), [&] { Strip* st = findStrip(s_.root(), strip); if (slot < 0) st->instrument = {}; else { auto& v = slot >= 100 ? st->midiFx : st->audioFx; v.erase(v.begin() + slot % 100); s_.shiftSlots(strip, slot, -1, slot); } });
 }
 void SlotButton::copy() { if (s_.slot(strip, slot)) { s_.captureAll(); slotClip = *s_.slot(strip, slot); haveSlot = true; } }
-void SlotButton::paste() { if (!haveSlot) return; s_.edit(tr("Paste %1").arg(q(slotClip.name)), [&] { Strip* st = findStrip(s_.root(), strip); if (slot < 0) { st->instrument = slotClip; return; } auto& v = slot >= 100 ? st->midiFx : st->audioFx; const size_t i = slot % 100; if (i < v.size()) v[i] = slotClip; else v.push_back(slotClip); }); }
+void SlotButton::paste() { if (!haveSlot) return; s_.captureStates(); s_.edit(tr("Paste %1").arg(q(slotClip.name)), [&] { Strip* st = findStrip(s_.root(), strip); if (slot < 0) { st->instrument = slotClip; return; } auto& v = slot >= 100 ? st->midiFx : st->audioFx; const size_t i = slot % 100; if (i < v.size()) v[i] = slotClip; else v.push_back(slotClip); }); }
 void SlotButton::move(int by) { s_.moveSlot(strip, slot, strip, slot + by, false); }
 void SlotButton::fillMenu(QMenu& m) {
   auto* x = s_.slot(strip, slot); const bool full = x && !(x->id.empty() && x->name.empty());

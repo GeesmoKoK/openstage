@@ -167,6 +167,7 @@ void Session::edit(const QString& name, const std::function<void()>& change, con
 void Session::step(bool back) {
   auto &from = back ? undo_ : redo_, &to = back ? redo_ : undo_;
   if (from.empty()) return;
+  captureStates();   // sounds set in the windows of plug-ins are no steps: they stay
   Item i = std::move(from.back()); from.pop_back();
   std::swap(*doc_, *i.doc); std::swap(doc_->path, i.doc->path);
   i.key.clear(); to.push_back(std::move(i));
@@ -303,6 +304,18 @@ QString Session::mappingName(const Mapping& m) {
   if (auto p = engine.processor(m.strip, m.slot)) for (int i = 0; i < p->paramCount(); ++i) if (auto pi = p->paramInfo(i); pi.id == m.paramId) param = QString::fromUtf8(pi.name);
   return q(s->name) + " / " + (sl ? q(sl->name) : tr("Missing plug-in")) + " / " + param;
 }
+void Session::newState(const std::string& uid, int at, Bytes b) {
+  Slot* s = slot(uid, at); if (!s || b.empty() || s->state == b) return;
+  const Bytes was = s->state; const std::string id = s->id;
+  for (auto* steps : {&undo_, &redo_}) for (auto& step : *steps) {
+    Strip* x = findStrip(*step.doc->root, uid); if (!x) continue;
+    std::vector<std::pair<int, Slot*>> v; auto look = [&](Slot& k, int n) { if (k.id == id && k.state == was) v.push_back({n, &k}); };
+    look(x->instrument, -1); for (int i = 0; i < int(x->audioFx.size()); ++i) look(x->audioFx[i], i); for (int i = 0; i < int(x->midiFx.size()); ++i) look(x->midiFx[i], 100 + i);
+    auto same = std::find_if(v.begin(), v.end(), [&](auto& p) { return p.first == at; });
+    if (same != v.end()) same->second->state = b; else if (v.size() == 1) v[0].second->state = b;   // it had another place then
+  }
+  engine.captured(uid, at, b); s->state = std::move(b);
+}
 void Session::captureStates() {
   std::function<void(Node&)> walk = [&](Node& n) {
     for (auto& s : n.strips) {
@@ -311,10 +324,10 @@ void Session::captureStates() {
       for (int i = 0; i < int(s->midiFx.size()); ++i) ids.push_back(100 + i);
       for (int i : ids) {
         Slot* sl = slot(s->uid, i);
-        if (!sl || sl->id.rfind("vst3:", 0) != 0) continue;
-        auto p = std::dynamic_pointer_cast<tram::Vst3Processor>(engine.processor(s->uid, i));
-        if (!p || !p->ownsState()) continue;
-        if (const size_t need = p->saveState(nullptr, 0)) { Bytes b(need); b.resize(p->saveState(b.data(), b.size())); if (!b.empty()) sl->state = std::move(b); }
+        if (!sl) continue;
+        auto p = engine.processor(s->uid, i); auto* own = dynamic_cast<EditedAware*>(p.get());
+        if (!own || !own->ownsState()) continue;
+        if (const size_t need = p->saveState(nullptr, 0)) { Bytes b(need); b.resize(p->saveState(b.data(), b.size())); newState(s->uid, i, std::move(b)); }
       }
     }
     for (auto& c : n.children) walk(*c);
@@ -401,12 +414,12 @@ void Session::openMidi() {
     for (auto& p : midi_->listPorts()) {
       const QString name = q(p.name);
       if (name.contains("OpenStage")) continue;
-      if (p.isInput) { in << name; if (off.contains(name)) midi_->closePort(p.id); else midi_->openInput(p.id); }
+      if (p.isInput) { in << name; if (off.contains(name)) midi_->closePort(p.id); else midi_->openInput(p.id); if (off.contains(name) && !off_.contains(name)) engine.release(p.name); }
       if (p.isOutput) { out << name; midi_->openOutput(p.id); }
     }
-    for (auto& gone : inputs_) if (!in.contains(gone)) midi_->closePort("in:" + gone.toStdString());
+    for (auto& gone : inputs_) if (!in.contains(gone)) { midi_->closePort("in:" + gone.toStdString()); engine.release(gone.toStdString()); }
     for (auto& gone : outputs_) if (!out.contains(gone)) midi_->closePort("out:" + gone.toStdString());   // opened afresh when it is back
-    inputs_ = in; outputs_ = out;
+    inputs_ = in; outputs_ = out; off_ = off;
   };
   refresh();
   connect(&ports_, &QTimer::timeout, this, refresh);   // devices plugged in later
@@ -457,7 +470,7 @@ QString actionName(Action a) {
   switch (a) {
     case Action::CurrentProgram: return T("Program number"); case Action::NextPatch: return T("Next patch"); case Action::PrevPatch: return T("Previous patch");
     case Action::Plus10: return T("Ten patches on"); case Action::Minus10: return T("Ten patches back"); case Action::NextSet: return T("Next set"); case Action::PrevSet: return T("Previous set");
-    case Action::PatchName: return T("Patch name"); case Action::SetName: return T("Set name"); case Action::ConcertName: return T("Concert name");
+    case Action::PatchName: return T("Patch name"); case Action::SetName: return T("Set name"); case Action::ConcertName: return T("Concert name"); case Action::PatchNotes: return T("Notes of the patch");
     case Action::Tuner: return T("Tuner"); case Action::MasterTuning: return T("Master tuning"); case Action::MasterMute: return T("Master mute"); case Action::TapTempo: return T("Tap tempo");
     case Action::Metronome: return T("Metronome"); case Action::BeatClock: return T("Beat clock"); case Action::BeatCount: return T("Beat count"); case Action::MidiDisplay: return T("Last MIDI message");
     case Action::Panic: return T("Panic"); case Action::CpuLoad: return T("Processor load"); case Action::Record: return T("Record"); case Action::PlayStop: return T("Play or stop");

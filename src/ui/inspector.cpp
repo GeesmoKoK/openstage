@@ -113,7 +113,7 @@ void Inspector::nodePages() {
   }
   tabs->addTab(library, tr("Sounds")); library->show();
   transformPage();
-  auto* notes = new QPlainTextEdit(q(n.text)); notes->setObjectName(key + ":notes"); notes->setAccessibleName(tr("Notes")); notes->setPlaceholderText(tr("Lyrics, chords, reminders. A text control on the stage can show them.")); notes->setTabChangesFocus(true); tabs->addTab(notes, tr("Notes"));
+  auto* notes = new QPlainTextEdit(q(n.text)); notes->setObjectName(key + ":notes"); notes->setAccessibleName(tr("Notes")); notes->setPlaceholderText(tr("Lyrics, chords, reminders. A parameter text on the stage shows them when it is mapped to Notes of the patch.")); notes->setTabChangesFocus(true); tabs->addTab(notes, tr("Notes"));
   connect(notes, &QPlainTextEdit::textChanged, this, [this, notes, get, key] { s_.edit(tr("Edit notes"), [&] { if (auto* t = get()) t->text = notes->toPlainText().toStdString(); }, key + ":text"); });
   if (n.kind == Node::Concert && !s_.doc().warnings.empty()) { auto* w = new QPlainTextEdit; w->setReadOnly(true); QStringList l; for (auto& x : s_.doc().warnings) l << q(x); w->setPlainText(l.join('\n')); tabs->addTab(w, tr("Not brought over (%1)").arg(l.size())); }
 }
@@ -208,6 +208,8 @@ void Inspector::stripPages() {
     if (st.sends.size() < 8) { auto* add = new QPushButton(tr("Add a send")); add->setObjectName("addSend"); connect(add, &QPushButton::clicked, this, [=, this] { s_.edit(tr("Add a send"), [&] { if (auto* x = get()) { Send n; n.bus = int(x->sends.size()) + 1; x->sends.push_back(n); addReturn(s_, id, n.bus); } }); }); g->addWidget(add, r, 0); }
     auto* c = new QVBoxLayout; c->addWidget(box); c->addStretch(); h->addLayout(c); h->addStretch();
   }
+  auto* notes = new QPlainTextEdit(q(st.text)); notes->setObjectName(key + ":notes"); notes->setAccessibleName(tr("Notes")); notes->setPlaceholderText(tr("What this strip is for.")); notes->setTabChangesFocus(true); tabs->addTab(notes, tr("Notes"));
+  connect(notes, &QPlainTextEdit::textChanged, this, [this, notes, get, key] { s_.edit(tr("Edit notes"), [&] { if (auto* x = get()) x->text = notes->toPlainText().toStdString(); }, key + ":text"); });
 }
 
 // ---------------------------------------------------------------- control, as seen from the selected level

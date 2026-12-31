@@ -8,6 +8,10 @@
 #include <cstring>
 #include <filesystem>
 #include <thread>
+#include <csignal>
+#ifndef _WIN32
+#include <sys/resource.h>
+#endif
 #include "audio_file.h"
 #include "live/live_engine.h"
 #include "live/processors.h"
@@ -271,11 +275,21 @@ struct Windowed : sonora::Processor, EditedAware {   // like a plug-in with a wi
   static inline bool touched = false;
   void prepare(double, int) override {} void process(sonora::AudioBuf&, const sonora::AudioBuf*, const sonora::MidiBuf&, sonora::MidiBuf&, const sonora::TransportInfo&) override {}
   int paramCount() const override { return 0; } sonora::ParamInfo paramInfo(int) const override { return {}; } void setParam(int, float) override {} float getParam(int) const override { return 0; }
-  size_t saveState(uint8_t*, size_t) const override { return 0; } bool loadState(const uint8_t*, size_t) override { return true; } bool takeEdited() override { return std::exchange(touched, false); }
+  size_t saveState(uint8_t*, size_t) const override { return 0; } bool loadState(const uint8_t*, size_t) override { return true; } bool takeEdited() override { return std::exchange(touched, false); } bool ownsState() const override { return true; }
 };
 static void edited() {
   sonora::ProcessorRegistry::add({"test.windowed", "Test", "Windowed", true, []() -> std::unique_ptr<sonora::Processor> { return std::make_unique<Windowed>(); }});
   Rig r; auto& p = Rig::node(*r.setA, Node::Patch, "p0"); auto& x = Rig::strip(p, StripType::Instrument, "w"); x.instrument.id = "test.windowed"; r.go("p0"); r.e.takeMoved(); CHECK(!r.e.takeMoved(), "at rest"); Windowed::touched = true; CHECK(r.e.takeMoved() && !r.e.takeMoved(), "an edit in its own window is a change");
+}
+
+static void lost() {   // a device or a drive that goes away
+  Rig r; auto& p = Rig::node(*r.setA, Node::Patch, "p0"); Rig::strip(p, StripType::Instrument, "s"); r.go("p0"); r.m(0x90, 60, 100); r.m(0xB0, 64, 127); r.m(0x90, 64, 100, "other"); r.run(0.2); CHECK(r.amp(hz(60)) > 0.05 && r.amp(hz(64)) > 0.05, "both sound");
+  r.e.release("kbd"); r.run(0.6); CHECK(r.amp(hz(60)) < 0.01 && r.amp(hz(64)) > 0.05, "only what the lost one held: %f %f", r.amp(hz(60)), r.amp(hz(64))); r.m(0x80, 64, 0, "other"); r.run(0.6); CHECK(r.amp(hz(64)) < 0.01, "the pedal is up");
+#ifndef _WIN32
+  rlimit was; getrlimit(RLIMIT_FSIZE, &was); std::signal(SIGXFSZ, SIG_IGN); rlimit small = was; small.rlim_cur = 100000; const auto dir = std::filesystem::temp_directory_path() / "openstage-full"; r.e.settings().recordDir = dir.string();
+  setrlimit(RLIMIT_FSIZE, &small); r.e.perform(Action::Record); CHECK(r.e.recording(), "starts"); for (int i = 0; i < 200 && r.e.recording(); ++i) { r.run(0.1); std::this_thread::sleep_for(std::chrono::milliseconds(10)); } setrlimit(RLIMIT_FSIZE, &was); r.run(0.05);
+  CHECK(!r.e.recording() && !r.e.lastError().empty(), "says so"); r.e.perform(Action::Record); CHECK(r.e.recording() && r.e.lastError().empty(), "again"); r.run(0.1); r.e.perform(Action::Record, 0); CHECK(!r.e.recording(), "stops"); std::filesystem::remove_all(dir);
+#endif
 }
 
 static void programs() {
@@ -400,7 +414,7 @@ static void stress() {
 int main(int argc, char** argv) {
   QCoreApplication app(argc, argv); std::setlocale(LC_NUMERIC, "C");
   const auto tmp = std::filesystem::temp_directory_path() / ("openstage-live-" + newUid()); std::filesystem::create_directories(tmp);
-  if (argc < 2) { levels(); routing(); notes(); overrides(); patchChange(); programs(); steps(); reloads(); layers(); edited(); tails(); looptempo(); controls(); clocks(); audioIn(tmp.string()); tunerMute(); alias(); }
+  if (argc < 2) { levels(); routing(); notes(); overrides(); patchChange(); programs(); steps(); reloads(); layers(); edited(); lost(); tails(); looptempo(); controls(); clocks(); audioIn(tmp.string()); tunerMute(); alias(); }
   stress();
   std::filesystem::remove_all(tmp);
   std::puts(fails ? "live FAILED" : "live ok"); return fails != 0;

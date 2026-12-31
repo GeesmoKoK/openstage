@@ -8,7 +8,7 @@ namespace osg::ui {
 
 struct ControlView {
   float value = 0; QString text, label; QColor color, textColor;
-  bool hidden = false, toggle = false, mapped = false;
+  bool hidden = false, toggle = false, mapped = false, wrap = false;   // wrap: text over several lines
   std::vector<int> held;
   struct Layer { QString name; QColor color; int lo, hi; }; std::vector<Layer> layers;
   struct Item { QString text, number; QColor color; std::string uid; bool current = false, set = false; }; std::vector<Item> items, sets;

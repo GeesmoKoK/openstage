@@ -18,6 +18,7 @@
 #include <QMouseEvent>
 #include <QMenu>
 #include <QPainter>
+#include <QPlainTextEdit>
 #include <QPdfWriter>
 #include <QProcess>
 #include <QPushButton>
@@ -44,6 +45,7 @@
 #include "ui/workspace.h"
 #include "sonora/processor_registry.h"
 #include "sonora/dsp_api.h"
+#include "live/processors.h"
 #include "../engine/media/audio_file.h"
 using namespace osg; using namespace osg::ui;
 static int fails = 0;
@@ -284,10 +286,32 @@ static void round15() {
   const auto song = d.filePath("stick/song.wav"), sfz = d.filePath("kit/map/kit.sfz"); wav(song); wav(d.filePath("kit/samples/a.wav")); QDir().mkpath(d.filePath("kit/map")); { QFile f(sfz); CHECK(f.open(QIODevice::WriteOnly)); f.write("<control> default_path=../samples/\n<region> sample=a.wav key=60\n"); }
   s.edit("files", [&] { auto* x = findStrip(s.root(), a); x->instrument = {}; x->instrument.id = "osg.playback"; x->instrument.file = song.toStdString(); auto* y = findStrip(s.root(), b); y->instrument = {}; y->instrument.id = "sonora.sampler"; y->instrument.file = sfz.toStdString(); });
   QString e; const auto at = d.filePath("Show.concert"); CHECK(s.save(at, &e)); r.act("newPatch"); s.autosave(); CHECK(!QFileInfo::exists(dataDir("autosave") + "/session.concert/media")); CHECK(QFile::remove(song)); QDir(d.filePath("kit")).removeRecursively(); CHECK(s.save(at, &e)); CHECK(s.save(at, &e));
-  Session t; CHECK(t.open(at, &e)); const auto kept = q(t.slot(a, -1)->file); CHECK(kept.startsWith(QFileInfo(at).canonicalFilePath()) && QFileInfo::exists(kept)); const auto kit = t.slot(b, -1)->file; CHECK(sonora::dsp::sfzSamples(kit).size() == 1 && QFileInfo::exists(q(sonora::dsp::sfzSamples(kit)[0]))); CHECK(!t.dirty());
+  Session t; CHECK(t.open(at, &e)); const auto kept = q(t.slot(a, -1)->file); CHECK(QFileInfo(kept).canonicalFilePath().startsWith(QFileInfo(at).canonicalFilePath()) && QFileInfo::exists(kept)); const auto kit = t.slot(b, -1)->file; CHECK(sonora::dsp::sfzSamples(kit).size() == 1 && QFileInfo::exists(q(sonora::dsp::sfzSamples(kit)[0]))); CHECK(!t.dirty());
+  t.node().name = "Renamed"; CHECK(t.save(at, &e)); { Session v; CHECK(v.open(at, &e) && v.root().name == "Show" && QFileInfo::exists(q(v.slot(a, -1)->file))); } CHECK(QDir(d.path()).entryList({".*"}, QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot).isEmpty());   // while its own track is open
   const auto more = d.filePath("Copy.concert"); CHECK(t.save(more, &e)); Session u; CHECK(u.open(more, &e)); const auto k2 = u.slot(b, -1)->file; CHECK(k2 != kit && QFileInfo::exists(q(sonora::dsp::sfzSamples(k2).at(0))));
   wav(d.filePath("secret.wav")); { QFile f(q(k2)); CHECK(f.open(QIODevice::Append)); f.write("<region> sample=../../../../../secret.wav key=61\n<region> sample=../../../../secret.wav key=62\n<region> sample=../../../../../../secret.wav key=63\n"); } CHECK(u.save(d.filePath("Third.concert"), &e)); QDirIterator i(d.filePath("Third.concert"), {"secret*"}, QDir::Files, QDirIterator::Subdirectories); CHECK(!i.hasNext());
   bool near = false; for (auto& x : sonora::dsp::sfzSamples(k2)) near |= QFileInfo::exists(q(x)) && x.find("secret") != std::string::npos; CHECK(near);   // it was within reach
+}
+struct Windowed : sonora::Processor, EditedAware {   // like a plug-in with a window of its own
+  uint8_t sound = 1; bool touched = false; void turn(uint8_t v) { sound = v; touched = true; }
+  void prepare(double, int) override {} void process(sonora::AudioBuf&, const sonora::AudioBuf*, const sonora::MidiBuf&, sonora::MidiBuf&, const sonora::TransportInfo&) override {}
+  int paramCount() const override { return 0; } sonora::ParamInfo paramInfo(int) const override { return {}; } void setParam(int, float) override {} float getParam(int) const override { return 0; }
+  size_t saveState(uint8_t* b, size_t n) const override { if (b && n) *b = sound; return 1; } bool loadState(const uint8_t* b, size_t n) override { if (n) sound = *b; return n > 0; }
+  bool takeEdited() override { return std::exchange(touched, false); } bool ownsState() const override { return true; }
+};
+static void round16() {
+  sonora::ProcessorRegistry::add({"test.windowed", "Test", "Windowed", true, []() -> std::unique_ptr<sonora::Processor> { return std::make_unique<Windowed>(); }});
+  Rig r("Bare Stage"); auto& s = r.s; r.act("instrumentStrip"); const std::string a = s.strip()->uid;
+  s.edit("in", [&] { auto& x = findStrip(s.root(), a)->instrument; x = {}; x.id = "test.windowed"; x.name = "W"; }); auto now = [&] { return dynamic_cast<Windowed*>(s.engine.processor(a, -1).get()); };
+  auto rename = [&](const char* n) { s.edit("rename", [&] { s.node().name = n; }); };
+  now()->turn(5); s.captureAll(); now()->turn(6); rename("x"); wait(150); CHECK(now()->sound == 6);          // another edit leaves its sound alone
+  now()->turn(7); s.captureAll(); s.undo(); wait(150); CHECK(now()->sound == 7); now()->turn(8); s.redo(); wait(150); CHECK(now()->sound == 8);
+  s.edit("preset", [&] { s.slot(a, -1)->state = {20}; }); wait(150); CHECK(now()->sound == 20); s.undo(); wait(150); CHECK(now()->sound == 8); s.redo(); wait(150); CHECK(now()->sound == 20);   // an edit of ours is undone
+  now()->turn(9); auto* b = [&] { for (auto* x : r.w.findChildren<SlotButton*>()) if (x->strip == a && x->slot == -1) return x; return (SlotButton*)nullptr; }(); CHECK(b); if (b) { b->clear(); wait(150); CHECK(!now()); s.undo(); wait(150); CHECK(now() && now()->sound == 9); }
+  // notes: of the patch on the stage, and of a strip
+  s.edit("text", [&] { s.node().text = "Verse one\nC  G  Am"; findStrip(s.root(), a)->text = "left hand"; ScreenControl c; c.uid = "lyrics"; c.type = ControlType::ParamText; c.w = 400; c.h = 200; s.root().layout.controls.push_back(c); Mapping m; m.kind = Mapping::DoAction; m.action = Action::PatchNotes; s.node().mappings["lyrics"] = {m}; });
+  wait(150); const auto v = r.w.stage->view(*s.control("lyrics")); CHECK(v.wrap && v.text == "Verse one\nC  G  Am"); if (qEnvironmentVariableIsSet("SHOTS")) { QImage im(400, 200, QImage::Format_ARGB32); im.fill(Qt::black); { QPainter p(&im); paintControl(p, *s.control("lyrics"), v); } im.save(qEnvironmentVariable("SHOTS") + "/notes.png"); } s.selectStrip(a); wait(150); auto* n = r.w.inspector->findChild<QPlainTextEdit*>("strip:" + q(a) + ":notes"); CHECK(n && n->toPlainText() == "left hand");
+  QTemporaryDir d; QString e; const auto at = d.filePath("N.concert"); CHECK(s.save(at, &e)); Session t; CHECK(t.open(at, &e)); auto* k = findStrip(t.root(), a); CHECK(k && k->text == "left hand"); const auto ms = t.node().mappings.find("lyrics"); CHECK(ms != t.node().mappings.end() && ms->second.size() == 1 && ms->second[0].action == Action::PatchNotes);
 }
 static void stage() {
   Rig r("Keyboard Rig", true); auto* st = r.w.stage; r.act("modePerform"); CHECK(!r.w.patches->isVisible() && st->isVisible()); const auto kid = r.ctl(ControlType::Keyboard)->uid; const QRectF k = st->screenRect(q(kid)); const QPointF p(k.center().x(), k.bottom() - 8);
@@ -321,7 +345,7 @@ static void windows() {
   std::map<QString, QString> used; for (auto* a : r.w.shortcuts->actions()) for (auto& k : a->shortcuts()) { auto& o = used[k.toString()]; if (!o.isEmpty()) { ++fails; std::printf("same key: %s %s\n", qPrintable(o), qPrintable(a->objectName())); } o = a->objectName(); } auto* np = r.w.action("newPatch"); CHECK(r.w.shortcuts->assign(np, QKeySequence("Ctrl+J")) && np->shortcut() == QKeySequence("Ctrl+J"));
 }
 int main(int argc, char** argv) {
-  static const std::vector<std::pair<const char*, void (*)()>> groups{{"patches", patchList}, {"round1", round1}, {"round2", round2}, {"round3", round3}, {"round4", round4}, {"round5", round5}, {"round6", round6}, {"round7", round7}, {"round8", round8}, {"round9", round9}, {"round10", round10}, {"round11", round11}, {"round12", round12}, {"round13", round13}, {"round14", round14}, {"round15", round15}, {"stage", stage}, {"layout", layoutMode}, {"strips", strips}, {"inspectors", inspectors}, {"files", files}, {"windows", windows}};
+  static const std::vector<std::pair<const char*, void (*)()>> groups{{"patches", patchList}, {"round1", round1}, {"round2", round2}, {"round3", round3}, {"round4", round4}, {"round5", round5}, {"round6", round6}, {"round7", round7}, {"round8", round8}, {"round9", round9}, {"round10", round10}, {"round11", round11}, {"round12", round12}, {"round13", round13}, {"round14", round14}, {"round15", round15}, {"round16", round16}, {"stage", stage}, {"layout", layoutMode}, {"strips", strips}, {"inspectors", inspectors}, {"files", files}, {"windows", windows}};
   qputenv("QT_QPA_PLATFORM", "offscreen"); QTemporaryDir home; for (auto [k, v] : {std::pair{"XDG_CONFIG_HOME", "/c"}, {"XDG_DATA_HOME", "/d"}}) { QDir().mkpath(home.path() + v); qputenv(k, (home.path() + v).toUtf8()); }
   QApplication app(argc, argv); app.setOrganizationName("OpenStage"); app.setApplicationName(argc > 1 ? QString("OpenStage test ") + argv[1] : QString("OpenStage"));   // the XDG folders above count on Linux only; elsewhere the groups would share settings and recovery
   QSettings::setDefaultFormat(QSettings::IniFormat); if (argc > 1) QSettings().clear(); app.setQuitOnLastWindowClosed(false);

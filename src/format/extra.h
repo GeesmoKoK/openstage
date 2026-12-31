@@ -29,7 +29,7 @@ template <class F> void fields(Strip& s, F&& f) {
   f("floatLow", s.floatLow, 0, 127); f("floatHigh", s.floatHigh, 0, 127); f("velLow", s.velLow, 0, 127); f("velHigh", s.velHigh, 0, 127);
   f("velLowOffset", s.velLowOffset, -127, 127); f("velHighOffset", s.velHighOffset, -127, 127); f("keyOverride", s.keyOverride, 0, 2); f("layerBypass", s.layerBypass);
   f("volumeCc", s.volumeCc); f("panCc", s.panCc); f("expressionCc", s.expressionCc); f("midiOut", s.midiOut); f("midiOutChannel", s.midiOutChannel, 0, 16);
-  f("program", s.program, -1, 127); f("bankMsb", s.bankMsb, -1, 127); f("bankLsb", s.bankLsb, -1, 127); f("filterSysEx", s.filterSysEx); f("midiFile", s.midiFile);
+  f("program", s.program, -1, 127); f("bankMsb", s.bankMsb, -1, 127); f("bankLsb", s.bankLsb, -1, 127); f("filterSysEx", s.filterSysEx); f("midiFile", s.midiFile); f("text", s.text);
 }
 template <class F> void fields(Mapping& s, F&& f) {
   f("kind", s.kind, 0, 3); f("strip", s.strip); f("param", s.param, 0, (int)StripParam::Program); f("index", s.index, 0, 4096); f("slot", s.slot, -1, 4096);
