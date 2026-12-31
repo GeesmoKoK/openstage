@@ -29,6 +29,7 @@ void Vst3Processor::prepare(double sampleRate, int maxBlock) {
     if (sampleRate != sr_ || maxBlock > plugin_->maxBlock()) plugin_->reconfigure(sampleRate, maxBlock);
   } else {
     const auto info = PluginScanner::instance().find(uid_);
+    absent_ = !info;
     if (!info) { error_ = "plug-in not installed (VST3 " + uid_ + ")"; return; }
     std::string err;
     plugin_ = pro::Vst3Plugin::load(*info, sampleRate, maxBlock, err);

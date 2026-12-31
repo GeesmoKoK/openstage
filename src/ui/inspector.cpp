@@ -68,7 +68,7 @@ void Inspector::nodePages() {
   { Form<Node> f(s_, formColumn(page, h, kindName), key, get); f.others = also;
     if (!more) f.text(tr("Name"), &Node::name);
     if (n.kind != Node::Concert) { f.figure(tr("Figure"), &Node::icon); f.color(tr("Colour"), &Node::color); f.check(tr("Skip in the list"), &Node::skip);
-      if (!more) {   // these belong to one patch
+      if (!more && n.kind == Node::Patch) {   // these belong to one patch
       f.check(tr("Has a program number"), &Node::hasProgram); if (n.hasProgram) { auto* w = new QSpinBox; const int base = counting().programs; w->setRange(base, base + 127); w->setValue(n.program + base); f.put(tr("Program"), w); connect(w, &QSpinBox::valueChanged, w, f.set<int>(tr("Program"), [base](Node& t, int v) { t.program = v - base; }, true));
         auto* twice = new QLabel; twice->setProperty("role", "warn"); f.put(QString(), twice); twice->setObjectName("programTwice");
         auto look = [this, twice, id = n.uid] { auto p = pathTo(s_.root(), id); const Node* o = p.empty() ? nullptr : sameProgram(s_.root(), *p.back()); twice->setText(o ? tr("Also used by %1").arg(q(o->name)) : QString()); }; look(); connect(&s_, &Session::changed, twice, look); connect(&s_, &Session::tweaked, twice, look); }

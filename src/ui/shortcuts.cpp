@@ -22,6 +22,8 @@ namespace osg::ui {
 static QString setFile(const QString& n) { return dataDir("shortcuts") + "/" + n + ".json"; }
 static QString builtIn() { return QObject::tr("OpenStage"); }
 
+static QString unused(const QString& n) { QString s = n; for (int i = 2; s == builtIn() || QFileInfo::exists(setFile(s)); ++i) s = n + " " + QString::number(i); return s; }   // no set is written over by another
+
 void Shortcuts::add(QAction* a) { actions_ << a; a->setProperty("key", QVariant::fromValue(a->shortcut())); }
 QStringList Shortcuts::sets() const {
   QStringList l{builtIn()};
@@ -46,10 +48,10 @@ static QByteArray toJson(const QList<QAction*>& l) {
   return QJsonDocument(o).toJson();
 }
 void Shortcuts::store() { QSaveFile f(setFile(set_)); if (f.open(QIODevice::WriteOnly)) { f.write(toJson(actions_)); f.commit(); } QSettings().setValue("shortcuts", set_); }
-void Shortcuts::duplicate(const QString& n) { QString c = QString(n).remove('/').remove('\\').trimmed(); if (c.isEmpty() || c.startsWith('.') || c == builtIn()) return; set_ = c; store(); }
+void Shortcuts::duplicate(const QString& n) { QString c = QString(n).remove('/').remove('\\').trimmed(); if (c.isEmpty() || c.startsWith('.') || c == builtIn()) return; set_ = unused(c); store(); }
 bool Shortcuts::assign(QAction* a, const QKeySequence& k) {
   if (!a) return false;
-  if (set_ == builtIn() || set_.isEmpty()) set_ = tr("My shortcuts");
+  if (set_ == builtIn() || set_.isEmpty()) set_ = unused(tr("My shortcuts"));
   if (auto* c = k.isEmpty() ? nullptr : conflict(k, a)) c->setShortcut({});
   a->setShortcut(k); store(); return true;
 }
@@ -60,7 +62,7 @@ QAction* Shortcuts::conflict(const QKeySequence& k, const QAction* except) const
 bool Shortcuts::importSet(const QString& file, QString* error) {
   QFile f(file);
   if (!f.open(QIODevice::ReadOnly) || !apply(f.readAll())) { if (error) *error = tr("This file holds no shortcut set."); return false; }
-  set_ = QFileInfo(file).completeBaseName(); if (set_ == builtIn()) set_ += " 2";
+  set_ = unused(QFileInfo(file).completeBaseName());
   store(); return true;
 }
 bool Shortcuts::exportSet(const QString& file) const { QSaveFile f(file); return f.open(QIODevice::WriteOnly) && f.write(toJson(actions_)) >= 0 && f.commit(); }

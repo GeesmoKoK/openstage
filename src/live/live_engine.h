@@ -39,6 +39,7 @@ class LiveEngine {
   void prepareOffline(double sampleRate, int maxBlock);                      // tests: then call render()
   void render(const float* const* in, int nIn, float* const* out, int nOut, int frames);
   // ---- concert ----
+  void pluginsFound();                                   // after a scan: plug-ins that were missing are looked for again
   void setConcert(ConcertDoc*);            // not owned; call changed() after editing it
   void changed();                          // structure or values changed: rebuilds what differs, keeps sounding instances
   void selectPatch(const std::string& uid, bool now = false);  // honours defer (unless now) and instant silence

@@ -33,7 +33,7 @@ std::string lower(std::string s) { for (auto& c : s) c = (char)std::tolower((uns
 std::string onDisk(const std::string& path, const std::string& dir, Patch& pa) {
   namespace fs = std::filesystem; std::error_code e; if (dir.empty() || path.rfind(dir, 0) != 0 || fs::exists(path, e)) return path;
   fs::path at = dir;
-  for (auto& part : fs::path(path.substr(dir.size()))) {
+  for (const auto& part : fs::path(path.substr(dir.size()))) {
     if (part == "." || part == ".." || fs::exists(at / part, e)) { at /= part; continue; }
     auto [f, fresh] = pa.folders.try_emplace(at.string()); if (fresh) for (fs::directory_iterator i(at, e), end; !e && i != end; i.increment(e)) f->second.emplace(lower(i->path().filename().string()), i->path().filename().string());
     auto n = f->second.find(lower(part.string())); if (n == f->second.end()) return path; at /= n->second;

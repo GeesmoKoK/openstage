@@ -1212,6 +1212,11 @@ IAudioDriver* LiveEngine::driver() const { return d->drv.get(); }
 void LiveEngine::prepareOffline(double sr, int maxBlock) { closeAudio(); d->reprepare(sr, std::clamp(maxBlock, 16, 8192), true); }
 void LiveEngine::render(const float* const* in, int nIn, float* const* out, int nOut, int frames) { d->render(in, nIn, out, nOut, frames); }
 
+void LiveEngine::pluginsFound() {
+  if (!d->doc) return;
+  size_t gone = 0; for (auto& [k, s] : d->states) gone += std::erase_if(s->inst, [](auto& i) { auto* e = dynamic_cast<EditedAware*>(i.second->p.get()); return e && e->absent(); });
+  if (gone) d->rebuild();
+}
 void LiveEngine::setConcert(ConcertDoc* c) { d->doc = c; d->pend.clear(); d->compare = false; d->kept.clear(); d->keptMix.clear(); d->rebuild(); }
 void LiveEngine::changed() { d->rebuild(); }
 void LiveEngine::selectPatch(const std::string& uid, bool now) { d->select(uid, now); }

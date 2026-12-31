@@ -49,6 +49,7 @@ struct ScriptApi {                    // osg.script; the text is also Slot::stat
 };
 struct EditedAware {                  // has a window of its own that changes it
   virtual ~EditedAware() = default;
+  virtual bool absent() const { return false; }   // looked for once and not found on this computer
   virtual bool takeEdited() = 0;                                         // since the last call
   virtual bool ownsState() const = 0;                                    // false: it is not running, the concert keeps what it has
 };

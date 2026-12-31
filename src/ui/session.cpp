@@ -48,6 +48,7 @@ Session::Session(QObject* parent) : QObject(parent) {
   tick_.start(33);
   connect(&auto_, &QTimer::timeout, this, [this] { if (!onStage) autosave(); });
   auto_.start(60000);
+  connect(&tram::PluginScanner::instance(), &tram::PluginScanner::finished, this, [this] { engine.pluginsFound(); engine.takeMoved(); emit changed(); });
   adopt(newConcert(), true);
 }
 Session::~Session() {

@@ -253,7 +253,7 @@ class Playback : public Base, public dsp::SampleLoadable, public PlaybackApi, pu
       return std::max(0.0, std::round(r * spb));
     }
     if (snap >= 3 && on_) {
-      double to = cyc_ ? ce_ : (double)f.frames;
+      double to = cyc_ && head(f) < ce_ ? ce_ : (double)f.frames;
       if (snap == 4) for (auto& m : *mk_) if (m.second * f.rate > head(f) + 1) { to = std::min(to, m.second * f.rate); break; }
       return std::max(0.0, (to - head(f)) / rate(f, t.bpm));
     }
@@ -292,7 +292,7 @@ class Playback : public Base, public dsp::SampleLoadable, public PlaybackApi, pu
   }
   // Next frames of the file at rate r, going round the cycle.
   void pull(const File& f, float* l, float* r, int n, double step) {
-    const double end = cyc_ ? ce_ : 1e18, len = end - cs_;
+    const double end = cyc_ && !past_ ? ce_ : 1e18, len = end - cs_;
     for (int i = 0; i < n; ++i) {
       float s[2]; frame(f, pos_, step, s);
       if (pos_ > end - kXf && pos_ < end && len > 4 * kXf) {  // short crossfade into the start of the cycle
@@ -313,6 +313,8 @@ class Playback : public Base, public dsp::SampleLoadable, public PlaybackApi, pu
     const bool keep = pb(KEEP) && std::fabs(sp - 1) > 1e-6, stretch = keep || semis != 0;
     for (int i = from; i < to;) {
       const int n = std::min(to - i, maxBlock_);
+      if (!stretch) leaveStretch(f);
+      past_ = cyc_ && pos_ >= ce_;   // a jump beyond the cycle: plays on from there
       float *l = a.ch[0] + i, *r = a.nch > 1 ? a.ch[1] + i : src_[2].data();
       if (stretch) {
         // Keep Pitch off: speed is in the resampler; on: in the stretcher.
@@ -328,8 +330,8 @@ class Playback : public Base, public dsp::SampleLoadable, public PlaybackApi, pu
         }
         const int q = std::min(ts_->inputRequired(n), (int)src_[0].size());
         pull(f, src_[0].data(), src_[1].data(), q, step); ts_->process(in, q, out, n);
-      } else { leaveStretch(f); pull(f, l, r, n, base * sp); }
-      const bool ended = !cyc_ && head(f) >= (double)f.frames;
+      } else { pull(f, l, r, n, base * sp); }
+      const bool ended = (!cyc_ || past_) && head(f) >= (double)f.frames;
       for (int k = 0; k < n; ++k) {
         if (xf_ > 0) { float o[2]; frame(f, oldPos_, base * sp, o); oldPos_ += base * sp; const float w = (float)xf_-- / kXf; l[k] += (o[0] - l[k]) * w; r[k] += (o[1] - r[k]) * w; }
         gain_ = stopping_ ? std::max(0.f, gain_ - down) : fade ? std::max(0.f, gain_ - fd) : std::min(1.f, gain_ + (slow_ ? fd : up));
@@ -384,7 +386,7 @@ class Playback : public Base, public dsp::SampleLoadable, public PlaybackApi, pu
   std::unique_ptr<TimeStretcher> ts_; std::vector<float> src_[4];
   // audio thread
   double pos_ = 0, oldPos_ = 0, jump_ = 0, ahead_ = 0, lastSample_ = -1; int xf_ = 0, pend_ = 0 /* 1 play 2 stop 4 jump */, keys_ = 0;
-  const Markers *mk_ = nullptr, *section_ = nullptr; double cs_ = 0, ce_ = 0; double clock_ = -1, bpm_ = 120; bool cyc_ = false, slow_ = false;  // cycle: from, to in frames; slow: coming back from a fade
+  const Markers *mk_ = nullptr, *section_ = nullptr; double cs_ = 0, ce_ = 0; double clock_ = -1, bpm_ = 120; bool cyc_ = false, past_ = false, slow_ = false;  // cycle: from, to in frames; slow: coming back from a fade
   bool on_ = false, stopping_ = false, wasPlaying_ = false, tsOn_ = false; float gain_ = 0;
 };
 }  // namespace

@@ -25,12 +25,14 @@ class Vst3Processor : public sonora::Processor, public osg::EditedAware {
 
   // ---- control thread ----
   pro::Vst3Plugin* plugin() const { return plugin_.get(); }  // null when missing
+  bool absent() const override { return absent_; }
   const std::string& error() const { return error_; }        // why it is not running / its state was refused; "" if all is well
   bool ownsState() const override { return plugin_ && !useKept_; }    // false: saveState() only returns what loadState() was given
   bool takeEdited() override;                                         // edited in its own window since the last call
   bool serviceRestart();                                     // handles restartComponent; true = latency changed, rebuild the graph
 
  private:
+  bool absent_ = false;
   std::string uid_, error_;
   std::unique_ptr<pro::Vst3Plugin> plugin_;
   std::vector<int> visible_;    // indices into plugin_->params()

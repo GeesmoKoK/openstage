@@ -17,7 +17,7 @@ using namespace theme;
 static constexpr int kUid = Qt::UserRole, kColor = Qt::UserRole + 1, kSkip = Qt::UserRole + 2, kLive = Qt::UserRole + 3, kTwice = Qt::UserRole + 4;
 static std::vector<std::unique_ptr<Node>> clip;
 const Node* sameProgram(Node& root, const Node& n) {
-  if (n.hasProgram) for (auto* o : patches(root, true)) if (o->uid != n.uid && o->hasProgram && o->program == n.program && o->hasBank == n.hasBank && (!n.hasBank || o->bank == n.bank)) return o;
+  if (n.hasProgram && n.kind == Node::Patch) for (auto* o : patches(root, true)) if (o->uid != n.uid && o->hasProgram && o->program == n.program && o->hasBank == n.hasBank && (!n.hasBank || o->bank == n.bank)) return o;
   return nullptr;
 }
 
@@ -63,11 +63,11 @@ PatchList::PatchList(Session& s, QWidget* parent) : QWidget(parent), s_(s) {
   connect(tree, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem* i) { if (!filling_ && i) { filling_ = true; s_.selectNode(i->data(0, kUid).toString().toStdString()); filling_ = false; } });
   connect(tree, &QTreeWidget::itemSelectionChanged, this, [this] { if (!filling_) s_.selectNodes(selected()); });
   connect(tree, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* i) { if (s_.focus() != Session::OnNode || q(s_.node().uid) != i->data(0, kUid).toString()) { filling_ = true; s_.selectNode(i->data(0, kUid).toString().toStdString()); filling_ = false; } });
-  connect(tree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* i, int c) { tree->editItem(i, c); });
+  connect(tree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* i, int c) { auto p = pathTo(s_.root(), i->data(0, kUid).toString().toStdString()); if (!c || (!p.empty() && p.back()->kind == Node::Patch)) tree->editItem(i, c); }   /* program changes choose patches, not sets */);
   connect(tree, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* i, int c) {
     if (filling_) return;
     const auto id = i->data(0, kUid).toString().toStdString(); const QString t = i->text(c);
-    s_.edit(c ? tr("Change program number") : tr("Rename"), [&] { auto p = pathTo(s_.root(), id); if (p.empty()) return; Node& n = *p.back(); if (!c) n.name = t.toStdString(); else { bool ok; const int k = t.toInt(&ok); const int no = k - counting().programs; n.hasProgram = ok && no >= 0 && no < 128; if (n.hasProgram) n.program = no; } });
+    s_.edit(c ? tr("Change program number") : tr("Rename"), [&] { auto p = pathTo(s_.root(), id); if (p.empty()) return; Node& n = *p.back(); if (!c) n.name = t.toStdString(); else if (n.kind == Node::Patch) { bool ok; const int k = t.toInt(&ok); const int no = k - counting().programs; n.hasProgram = ok && no >= 0 && no < 128; if (n.hasProgram) n.program = no; } });
   });
   auto fold = [this](QTreeWidgetItem* i, bool on) { if (filling_ || !find->text().isEmpty()) return; auto p = pathTo(s_.root(), i->data(0, kUid).toString().toStdString()); if (!p.empty()) p.back()->expanded = on; };
   connect(tree, &QTreeWidget::itemExpanded, this, [fold](QTreeWidgetItem* i) { fold(i, true); }); connect(tree, &QTreeWidget::itemCollapsed, this, [fold](QTreeWidgetItem* i) { fold(i, false); });
@@ -79,7 +79,7 @@ void PatchList::rebuild() {
   std::function<QTreeWidgetItem*(const Node&, int)> make = [&](const Node& n, int inherited) -> QTreeWidgetItem* {
     const int c = n.color ? n.color : inherited; std::vector<QTreeWidgetItem*> kids; for (auto& k : n.children) if (auto* i = make(*k, c)) kids.push_back(i);
     if (!text.isEmpty() && kids.empty() && !q(n.name).contains(text, Qt::CaseInsensitive)) return nullptr;
-    auto* i = new QTreeWidgetItem; i->setData(0, kUid, q(n.uid)); i->setData(0, kColor, c); i->setData(0, kSkip, n.skip); i->setText(0, q(n.name)); i->setText(1, n.hasProgram ? QString::number(n.program + counting().programs) : QString()); i->setIcon(0, icon(!n.icon.empty() ? q(n.icon) : n.kind == Node::Concert ? "stage" : n.kind == Node::Set ? "folder" : "patch", dim)); i->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
+    auto* i = new QTreeWidgetItem; i->setData(0, kUid, q(n.uid)); i->setData(0, kColor, c); i->setData(0, kSkip, n.skip); i->setText(0, q(n.name)); i->setText(1, n.hasProgram && n.kind == Node::Patch ? QString::number(n.program + counting().programs) : QString()); i->setIcon(0, icon(!n.icon.empty() ? q(n.icon) : n.kind == Node::Concert ? "stage" : n.kind == Node::Set ? "folder" : "patch", dim)); i->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
     auto fl = i->flags() | Qt::ItemIsEditable; if (n.kind == Node::Concert) fl &= ~Qt::ItemIsDragEnabled; i->setFlags(fl); for (auto* k : kids) i->addChild(k); return i;
   };
   auto* top = make(s_.root(), 0); if (!top) { filling_ = false; return; } tree->addTopLevelItem(top);
@@ -89,7 +89,7 @@ void PatchList::rebuild() {
 }
 void PatchList::refresh() {
   filling_ = true; const QString live = q(s_.engine.currentPatch());
-  for (QTreeWidgetItemIterator i(tree); *i; ++i) { auto p = pathTo(s_.root(), (*i)->data(0, kUid).toString().toStdString()); if (p.empty()) continue; const Node& n = *p.back(); if ((*i)->text(0) != q(n.name)) (*i)->setText(0, q(n.name)); const QString no = n.hasProgram ? QString::number(n.program + counting().programs) : QString(); if ((*i)->text(1) != no) (*i)->setText(1, no); const Node* o = sameProgram(s_.root(), n); (*i)->setData(1, kTwice, o != nullptr); (*i)->setToolTip(1, o ? tr("%1 has the same number").arg(q(o->name)) : QString()); (*i)->setData(0, kLive, (*i)->data(0, kUid).toString() == live); }
+  for (QTreeWidgetItemIterator i(tree); *i; ++i) { auto p = pathTo(s_.root(), (*i)->data(0, kUid).toString().toStdString()); if (p.empty()) continue; const Node& n = *p.back(); if ((*i)->text(0) != q(n.name)) (*i)->setText(0, q(n.name)); const QString no = n.hasProgram && n.kind == Node::Patch ? QString::number(n.program + counting().programs) : QString(); if ((*i)->text(1) != no) (*i)->setText(1, no); const Node* o = sameProgram(s_.root(), n); (*i)->setData(1, kTwice, o != nullptr); (*i)->setToolTip(1, o ? tr("%1 has the same number").arg(q(o->name)) : QString()); (*i)->setData(0, kLive, (*i)->data(0, kUid).toString() == live); }
   filling_ = false;
 }
 QTreeWidgetItem* PatchList::item(const QString& id) const { for (QTreeWidgetItemIterator i(tree); *i; ++i) if ((*i)->data(0, kUid).toString() == id) return *i; return nullptr; }
@@ -189,11 +189,17 @@ void PatchList::moveTo(const QStringList& list, const QString& target, int where
 void PatchList::repeatMove() { if (!lastTarget_.isEmpty()) moveTo(selected(), lastTarget_, lastWhere_); }
 // The selected screen control stays selected, so that patches can be compared.
 void PatchList::walkTo(const std::string& id) { const auto was = s_.focus() == Session::OnControl ? s_.controls() : QStringList(); s_.selectNode(id); QStringList c; for (auto& i : was) if (s_.control(i)) c << i; if (!c.isEmpty()) s_.selectControls(c); }
-void PatchList::step(int by) { const auto ps = patches(s_.root()); if (ps.empty()) return; const auto now = s_.engine.currentPatch(); int at = -1; for (size_t i = 0; i < ps.size(); ++i) if (ps[i]->uid == now) at = int(i); walkTo(std::string(ps[at < 0 ? 0 : std::clamp(at + by, 0, int(ps.size()) - 1)]->uid)); }
+// From a skipped one too: the next that is not skipped.
+void PatchList::step(int by) {
+  const auto ps = patches(s_.root()), all = patches(s_.root(), true); if (ps.empty()) return; const auto now = s_.engine.currentPatch(); int at = -1; for (size_t i = 0; i < all.size(); ++i) if (all[i]->uid == now) at = int(i);
+  if (at < 0) return walkTo(std::string(ps[0]->uid));
+  for (int i = at + by; i >= 0 && i < int(all.size()); i += by) if (std::find(ps.begin(), ps.end(), all[size_t(i)]) != ps.end()) return walkTo(std::string(all[size_t(i)]->uid));
+}
 void PatchList::stepSet(int by) {
-  std::vector<Node*> firsts; int at = -1; const auto live = s_.livePath();
-  for (auto& c : s_.root().children) { const auto ps = patches(*c); if (ps.empty()) continue; if (live.size() > 1 && live[1] == c.get()) at = int(firsts.size()); if (c->kind == Node::Set || c.get() == (live.size() > 1 ? live[1] : nullptr)) firsts.push_back(ps[0]); }
-  if (!firsts.empty()) walkTo(std::string(firsts[std::clamp(at + by, 0, int(firsts.size()) - 1)]->uid));
+  const auto live = s_.livePath(); const auto& c = s_.root().children; int at = -1; for (size_t i = 0; i < c.size(); ++i) if (live.size() > 1 && live[1] == c[i].get()) at = int(i);
+  auto to = [&](int i) { const auto ps = patches(*c[size_t(i)]); if (ps.empty()) return false; walkTo(std::string(ps[0]->uid)); return true; };
+  for (int i = at < 0 ? 0 : at + by; i >= 0 && i < int(c.size()); i += by) if (c[size_t(i)]->kind == Node::Set && to(i)) return;
+  if (at >= 0) to(at);   // the last one: back to its first patch
 }
 bool PatchList::importFile(const QString& path, QString* error) { std::string err; auto n = readPatch(path.toStdString(), &err); if (!n) { if (error) *error = err.empty() ? tr("The patch could not be read.") : q(err); return false; } std::vector<std::unique_ptr<Node>> v; v.push_back(cloneNode(*n, true)); if (auto& c = v[0]->children; std::any_of(c.begin(), c.end(), [](auto& k) { return k->kind == Node::Set; })) { auto all = std::move(c); v = std::move(all); } insert(std::move(v), tr("Import %1").arg(q(n->name))); return true; }
 bool PatchList::exportFile(const QString& path, QString* error) {
