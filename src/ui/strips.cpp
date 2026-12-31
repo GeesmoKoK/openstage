@@ -350,17 +350,18 @@ void StripsView::removeSelected() {
     walk(s_.root());
   });
 }
-void StripsView::copySelected() { if (s_.strip()) { s_.captureAll(); stripClip = cloneStrip(*s_.strip(), false); } }
+void StripsView::copySelected() { if (s_.strip()) { s_.captureAll(); stripClip = cloneStrip(*s_.strip(), false); if (auto* o = findStrip(s_.root(), stripClip->aliasOf); o && !stripClip->aliasOf.empty()) stripClip->instrument = o->instrument; } }
 void StripsView::paste(bool alias) {
   if (!stripClip) return;
   std::string id; const std::string owner = stripClip->aliasOf.empty() ? stripClip->uid : stripClip->aliasOf;
   alias = alias && stripClip->type == StripType::Instrument && findStrip(s_.root(), owner);   // the original may be gone: then a copy
-  s_.edit(alias ? tr("Paste as alias") : tr("Paste strip"), [&] { auto c = cloneStrip(*stripClip, true); id = c->uid; if (alias) { c->aliasOf = owner; c->instrument = {}; } Node& n = s_.node(); size_t at = n.strips.size(); for (size_t i = 0; i < n.strips.size(); ++i) if (n.strips[i].get() == s_.strip()) at = i + 1; n.strips.insert(n.strips.begin() + at, std::move(c)); });
+  s_.edit(alias ? tr("Paste as alias") : tr("Paste strip"), [&] { auto c = cloneStrip(*stripClip, true); id = c->uid; if (alias) c->aliasOf = owner; else if (!c->aliasOf.empty() && !findStrip(s_.root(), c->aliasOf)) c->aliasOf.clear(); if (!c->aliasOf.empty()) c->instrument = {}; Node& n = s_.node(); size_t at = n.strips.size(); for (size_t i = 0; i < n.strips.size(); ++i) if (n.strips[i].get() == s_.strip()) at = i + 1; n.strips.insert(n.strips.begin() + at, std::move(c)); });
   s_.selectStrip(id);
 }
 void StripsView::duplicateSelected() { if (!s_.strip()) return; auto keep = std::move(stripClip); copySelected(); paste(); stripClip = std::move(keep); }
 void StripsView::moveStrip(const std::string& uid, const std::string& before) {
-  if (uid == before) return;
+  if (uid == before || s_.ownerOf(uid) != s_.ownerOf(before)) return;   // those of the levels above are only shown here
+  for (auto& i : {uid, before}) if (auto* x = findStrip(s_.root(), i); !x || x->type == StripType::Master || x->type == StripType::Metronome) return;
   s_.edit(tr("Move strip"), [&] {
     Node *a = s_.ownerOf(uid), *b = s_.ownerOf(before); if (!a || !b) return;
     size_t i = 0, j = 0; while (a->strips[i]->uid != uid) ++i; while (b->strips[j]->uid != before) ++j;

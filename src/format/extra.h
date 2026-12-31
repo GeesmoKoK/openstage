@@ -64,7 +64,7 @@ template <class F> void fields(ConcertDoc& d, F&& f) {
   f("sendUnusedPrograms", d.sendUnusedPrograms); f("masterTuning", d.masterTuning, -1200, 1200); f("clickBar", m.bar); f("clickGroup", m.group);
   f("clickBeat", m.beat); f("clickDivision", m.division); f("barNote", m.barNote, 0, 127); f("groupNote", m.groupNote, 0, 127); f("beatNote", m.beatNote, 0, 127);
   f("divNote", m.divNote, 0, 127); f("barVel", m.barVel, 0, 127); f("groupVel", m.groupVel, 0, 127); f("beatVel", m.beatVel, 0, 127); f("divVel", m.divVel, 0, 127);
-  f("divisionValue", m.divisionValue, 1, 64); f("clickGain", m.gain, 0, 16); f("clickOutput", m.output, 0, 4096);
+  f("divisionValue", m.divisionValue, 1, 64); f("clickGain", m.gain, 0, 16); f("clickPoly", m.poly); f("clickOutput", m.output, 0, 4096);
 }
 
 template <class T> concept Struct = requires(T& t) { fields(t, [](const char*, auto&, double = 0, double = 0) {}); };

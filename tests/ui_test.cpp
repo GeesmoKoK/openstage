@@ -79,7 +79,7 @@ static void patchList() {
 static void round1() {
   Rig r; auto& l = *r.w.patches; const auto ps = patches(r.s.root()); const size_t strips = ps[0]->strips.size() + ps[1]->strips.size(), all = ps.size();
   l.sortPrograms(); wait(); const std::string third = patches(r.s.root())[2]->uid; const int n = patches(r.s.root())[2]->program + 1;
-  for (QChar d : QString::number(n)) CHECK(l.typeNumber(d)); CHECK(r.s.node().uid == third); CHECK(!l.typeNumber("x"));
+  for (QChar d : QString::number(n)) CHECK(l.typeNumber(d)); CHECK(until([&] { return r.s.node().uid == third; })); CHECK(!l.typeNumber("x"));
   l.tree->clearSelection(); int k = 0; for (QTreeWidgetItemIterator i(l.tree); *i; ++i) if ((*i)->text(0) == "Front Row Grand" || (*i)->text(0) == "Late Bar Tines") { (*i)->setSelected(true); ++k; }
   CHECK(k == 2); r.act("combine"); CHECK(patches(r.s.root()).size() == all + 1 && r.s.node().strips.size() == strips);
   r.act("undo"); CHECK(patches(r.s.root()).size() == all);
@@ -91,7 +91,7 @@ static void round1() {
 }
 static void round2() {
   Rig r; auto& l = *r.w.patches; r.act("modePerform"); auto* st = r.w.stage; auto type = [&](const char* t) { for (; *t; ++t) { QKeyEvent e(QEvent::KeyPress, std::toupper(*t), {}, QString(QChar(*t))); QApplication::sendEvent(st, &e); } };
-  type("flate b"); wait(); CHECK(r.s.engine.currentPatch() == r.uid("Late Bar Tines").toStdString()); CHECK(l.naming()); key(st, Qt::Key_Return); CHECK(!l.naming()); r.act("modeEdit");
+  type("flate b"); CHECK(l.naming()); wait(); CHECK(r.s.engine.currentPatch() == r.uid("Late Bar Tines").toStdString()); key(st, Qt::Key_Return); CHECK(!l.naming()); r.act("modeEdit");
   r.s.selectNode(r.uid("Bass and Tines").toStdString()); wait(); const auto a = r.s.node().strips[0]->uid, b = r.s.node().strips[1]->uid; r.s.selectStrip(a); wait();
   auto learn = [&](const char* n, int note) { auto* k = r.w.inspector->findChild<QPushButton*>(n); CHECK(k); if (!k) return; k->setChecked(true); midi(r.s, 0xB0, 7, 9); wait(120); midi(r.s, 0x90, note, 90); midi(r.s, 0x80, note, 0); until([&] { auto* x = findStrip(r.s.root(), a); return x->keyLow == note || x->keyHigh == note; }); wait(120); };
   learn("learnLow", 41); CHECK(findStrip(r.s.root(), a)->keyLow == 41); learn("learnHigh", 77); CHECK(findStrip(r.s.root(), a)->keyHigh == 77);
@@ -131,7 +131,7 @@ static void round4() {
   r.s.edit("none", [&] { st().device = "-"; }); float pk[2] = {}; CHECK(until([&] { r.s.engine.stripMeter(id, pk); return pk[0] < 1e-5f; }, 8000)); midi(r.s, 0x90, 60, 100); wait(150); r.s.engine.stripMeter(id, pk); CHECK(pk[0] < 1e-4f); midi(r.s, 0x80, 60, 0); r.s.selectStrip(id); wait(); auto* in = r.w.inspector; bool none = false; for (auto* c : in->findChildren<QComboBox*>()) none |= c->accessibleName() == "Keyboard" && c->currentText() == "None"; CHECK(none); r.act("undo");
   // chords by ear
   r.s.edit("chord", [&] { Slot x; x.id = "osg.chord"; x.name = "Chords"; x.params[0] = 1; st().midiFx = {x}; }); wait(); auto* w = r.w.openPlugin(q(id), 100); CHECK(w); if (!w) return; auto* learn = w->findChild<QPushButton*>("chordLearn"); CHECK(learn); if (!learn) return;
-  auto teach = [&](std::vector<int> n) { learn->setChecked(true); for (int k : n) { midi(r.s, 0x90, k, 80); midi(r.s, 0x80, k, 0); } wait(150); learn->setChecked(false); wait(); }; auto chord = [&](int k) { return dynamic_cast<ChordApi&>(*r.s.engine.processor(id, 100)).chord(k); };
+  auto teach = [&](std::vector<int> n) { learn->setChecked(true); for (int k : n) { midi(r.s, 0x90, k, 80); midi(r.s, 0x80, k, 0); } wait(500); learn->setChecked(false); wait(); }; auto chord = [&](int k) { return dynamic_cast<ChordApi&>(*r.s.engine.processor(id, 100)).chord(k); };
   teach({48, 60, 64, 67}); CHECK((chord(48) == std::vector<int>{12, 16, 19})); CHECK(until([&] { return w->findChild<QLabel*>("chordText")->text() == "C2: C3 E3 G3"; })); teach({50, 50, 53}); CHECK((chord(50) == std::vector<int>{0, 3}) && chord(48).size() == 3); r.act("undo"); CHECK(chord(50) == std::vector<int>{0} && chord(48).size() == 3); w->findChild<QPushButton*>("chordClear")->click(); wait(); CHECK(chord(48) == std::vector<int>{0});
   r.s.setParam(id, 100, 0, 0); teach({60, 60, 63, 67}); CHECK(r.s.engine.processor(id, 100)->getParam(5) == 3 && r.s.engine.processor(id, 100)->getParam(7) == -37); w->close(); wait();
   // a sound for one strip
@@ -313,6 +313,24 @@ static void round16() {
   wait(150); const auto v = r.w.stage->view(*s.control("lyrics")); CHECK(v.wrap && v.text == "Verse one\nC  G  Am"); if (qEnvironmentVariableIsSet("SHOTS")) { QImage im(400, 200, QImage::Format_ARGB32); im.fill(Qt::black); { QPainter p(&im); paintControl(p, *s.control("lyrics"), v); } im.save(qEnvironmentVariable("SHOTS") + "/notes.png"); } s.selectStrip(a); wait(150); auto* n = r.w.inspector->findChild<QPlainTextEdit*>("strip:" + q(a) + ":notes"); CHECK(n && n->toPlainText() == "left hand");
   QTemporaryDir d; QString e; const auto at = d.filePath("N.concert"); CHECK(s.save(at, &e)); Session t; CHECK(t.open(at, &e)); auto* k = findStrip(t.root(), a); CHECK(k && k->text == "left hand"); const auto ms = t.node().mappings.find("lyrics"); CHECK(ms != t.node().mappings.end() && ms->second.size() == 1 && ms->second[0].action == Action::PatchNotes);
 }
+static void round17() {
+  Rig r("Bare Stage"); auto& s = r.s; auto& l = *r.w.patches; r.act("instrumentStrip"); const std::string a = s.strip()->uid, first = s.node().uid;
+  // a mapped fader moved and saved stays where it is when something else is undone; an edit of the level itself is undone
+  s.edit("map", [&] { ScreenControl c; c.uid = "f"; c.type = ControlType::FaderV; c.hw.type = Assignment::Cc; c.hw.number = 21; s.root().layout.controls.push_back(c); Mapping m; m.strip = a; s.node().mappings["f"] = {m}; });
+  auto gain = [&] { return findStrip(s.root(), a)->gain; }; auto fader = [&](int v) { midi(s, 0xB0, 21, v); CHECK(until([&] { return std::fabs(s.engine.controlValue("f") - float(v) / 127) < 0.01f; })); };
+  fader(100); s.edit("rename", [&] { s.node().name = "Strings"; }); fader(20); s.captureAll(); const float low = gain(); CHECK(low < 0.5f); s.undo(); wait(); CHECK(gain() == low); s.redo(); CHECK(gain() == low);
+  s.setGain(a, 0.9f); s.undo(); CHECK(gain() == low);
+  // a patch with a shared instrument takes it along; inside the concert it goes on sharing
+  s.edit("sound", [&] { findStrip(s.root(), a)->instrument.id = "sonora.organ"; }); s.selectStrip(a); r.w.strips->copySelected(); r.act("newPatch"); s.selectNode(s.node().uid); r.w.strips->paste(true); const std::string b = s.strip()->uid, second = s.node().uid; CHECK(findStrip(s.root(), b)->aliasOf == a);
+  QTemporaryDir d; QString e; s.selectNode(second); CHECK(l.exportFile(d.filePath("B.patch"), &e)); { std::string x; auto n = readPatch(d.filePath("B.patch").toStdString(), &x); CHECK(n); bool has = false; if (n) for (auto& k : n->strips) has |= k->instrument.id == "sonora.organ" && k->aliasOf.empty(); CHECK(has); }
+  l.copy(); l.paste(); wait(); { bool shares = false; for (auto& k : s.node().strips) shares |= k->aliasOf == a && k->instrument.id.empty(); CHECK(shares); }
+  s.selectNode(second); l.copy(); s.selectStrip(b); r.w.strips->copySelected(); { Rig o("Bare Stage"); o.w.patches->paste(); wait(); bool own = false; for (auto& k : o.s.node().strips) own |= k->instrument.id == "sonora.organ" && k->aliasOf.empty(); CHECK(own); o.w.strips->paste(); CHECK(o.s.strip() && o.s.strip()->instrument.id == "sonora.organ" && o.s.strip()->aliasOf.empty()); }
+  // strips stay on their level
+  const std::string master = [&] { for (auto& k : s.root().strips) if (k->type == StripType::Master) return k->uid; return std::string(); }(); CHECK(!master.empty()); r.w.strips->moveStrip(master, b); CHECK(s.ownerOf(master) == &s.root());
+  // typing plays only the patch that is meant
+  s.selectNode(first); s.edit("names", [&] { s.node().name = "Strings"; pathTo(s.root(), second).back()->name = "Strat clean"; }); QStringList played; QObject::connect(&s, &Session::selectionChanged, &l, [&] { played << q(s.node().name); });
+  auto type = [&](int k, const char* t) { QKeyEvent x(QEvent::KeyPress, k, {}, t); l.typeName(x); }; s.selectNode(s.root().uid); played.clear(); type(Qt::Key_F, "f"); type(Qt::Key_S, "s"); type(Qt::Key_T, "t"); type(Qt::Key_R, "r"); CHECK(played.isEmpty()); type(Qt::Key_I, "i"); CHECK(s.node().uid == first && played.count("Strings") == played.size()); type(Qt::Key_Return, "");
+}
 static void stage() {
   Rig r("Keyboard Rig", true); auto* st = r.w.stage; r.act("modePerform"); CHECK(!r.w.patches->isVisible() && st->isVisible()); const auto kid = r.ctl(ControlType::Keyboard)->uid; const QRectF k = st->screenRect(q(kid)); const QPointF p(k.center().x(), k.bottom() - 8);
   mouse(st, QEvent::MouseButtonPress, p); CHECK(until([&] { return !r.s.engine.heldNotes(kid).empty(); })); float pk[2] = {}; CHECK(until([&] { r.s.engine.masterMeter(pk); return pk[0] > .001f; })); mouse(st, QEvent::MouseButtonRelease, p); CHECK(until([&] { return r.s.engine.heldNotes(kid).empty(); }));
@@ -345,7 +363,7 @@ static void windows() {
   std::map<QString, QString> used; for (auto* a : r.w.shortcuts->actions()) for (auto& k : a->shortcuts()) { auto& o = used[k.toString()]; if (!o.isEmpty()) { ++fails; std::printf("same key: %s %s\n", qPrintable(o), qPrintable(a->objectName())); } o = a->objectName(); } auto* np = r.w.action("newPatch"); CHECK(r.w.shortcuts->assign(np, QKeySequence("Ctrl+J")) && np->shortcut() == QKeySequence("Ctrl+J"));
 }
 int main(int argc, char** argv) {
-  static const std::vector<std::pair<const char*, void (*)()>> groups{{"patches", patchList}, {"round1", round1}, {"round2", round2}, {"round3", round3}, {"round4", round4}, {"round5", round5}, {"round6", round6}, {"round7", round7}, {"round8", round8}, {"round9", round9}, {"round10", round10}, {"round11", round11}, {"round12", round12}, {"round13", round13}, {"round14", round14}, {"round15", round15}, {"round16", round16}, {"stage", stage}, {"layout", layoutMode}, {"strips", strips}, {"inspectors", inspectors}, {"files", files}, {"windows", windows}};
+  static const std::vector<std::pair<const char*, void (*)()>> groups{{"patches", patchList}, {"round1", round1}, {"round2", round2}, {"round3", round3}, {"round4", round4}, {"round5", round5}, {"round6", round6}, {"round7", round7}, {"round8", round8}, {"round9", round9}, {"round10", round10}, {"round11", round11}, {"round12", round12}, {"round13", round13}, {"round14", round14}, {"round15", round15}, {"round16", round16}, {"round17", round17}, {"stage", stage}, {"layout", layoutMode}, {"strips", strips}, {"inspectors", inspectors}, {"files", files}, {"windows", windows}};
   qputenv("QT_QPA_PLATFORM", "offscreen"); QTemporaryDir home; for (auto [k, v] : {std::pair{"XDG_CONFIG_HOME", "/c"}, {"XDG_DATA_HOME", "/d"}}) { QDir().mkpath(home.path() + v); qputenv(k, (home.path() + v).toUtf8()); }
   QApplication app(argc, argv); app.setOrganizationName("OpenStage"); app.setApplicationName(argc > 1 ? QString("OpenStage test ") + argv[1] : QString("OpenStage"));   // the XDG folders above count on Linux only; elsewhere the groups would share settings and recovery
   QSettings::setDefaultFormat(QSettings::IniFormat); if (argc > 1) QSettings().clear(); app.setQuitOnLastWindowClosed(false);

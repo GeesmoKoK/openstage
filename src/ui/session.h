@@ -81,7 +81,7 @@ class Session : public QObject {
   QString mappingName(const Mapping&);
   void newState(const std::string& strip, int slot, Bytes state);   // what a plug-in holds now, also for the steps of undo made while it held the same
   void captureStates();                               // hosted plug-ins -> document
-  void captureAll() { captureStates(); engine.keepValues(); }   // and what mapped controls changed: before copying or writing
+  void captureAll() { captureStates(); std::vector<Node*> v; for (auto* l : {&undo_, &redo_}) for (auto& i : *l) v.push_back(i.doc->root.get()); engine.keepValues(v); }   // and what mapped controls changed: before copying or writing
   void selectNodes(const QStringList&);               // all that are selected in the list; node() is the one shown
   std::vector<Node*> alsoSelected();                  // the others
   int channelsUsed(bool out);                         // highest hardware channel of any strip

@@ -156,4 +156,19 @@ void keepShared(Node& root, const std::vector<std::string>& going) {
   }
 }
 
+static std::vector<Strip*> stripsOf(Node& n) { std::vector<Strip*> v; std::function<void(Node&)> walk = [&](Node& k) { for (auto& s : k.strips) v.push_back(s.get()); for (auto& c : k.children) walk(*c); }; walk(n); return v; }
+void lendInstruments(Node& copy, Node& from) {
+  for (auto* s : stripsOf(copy)) if (!s->aliasOf.empty() && !findStrip(copy, s->aliasOf)) if (auto* o = findStrip(from, s->aliasOf)) s->instrument = o->instrument;
+}
+void settleShared(Node& copy, Node* into) {
+  std::map<std::string, std::string> heir;
+  for (auto* s : stripsOf(copy)) {
+    if (s->aliasOf.empty()) continue;
+    if (findStrip(copy, s->aliasOf) || (into && findStrip(*into, s->aliasOf))) { s->instrument = {}; continue; }
+    auto [h, first] = heir.try_emplace(s->aliasOf, s->uid);
+    if (first) s->aliasOf.clear(); else { s->aliasOf = h->second; s->instrument = {}; }
+  }
+}
+std::unique_ptr<Node> standalone(const Node& n, Node& from) { auto c = cloneNode(n, false); lendInstruments(*c, from); settleShared(*c, nullptr); return c; }
+
 }  // namespace osg

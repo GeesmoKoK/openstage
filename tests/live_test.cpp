@@ -292,6 +292,13 @@ static void lost() {   // a device or a drive that goes away
 #endif
 }
 
+static void ahead() {   // every patch is loaded before it is chosen
+  Rig r; for (int i = 0; i < 9; ++i) { auto& p = Rig::node(i < 5 ? *r.setA : *r.setB, Node::Patch, ("p" + std::to_string(i)).c_str()); Rig::strip(p, StripType::Instrument, ("s" + std::to_string(i)).c_str()); }
+  r.e.setConcert(r.d.get()); r.e.selectPatch("p2"); CHECK(!r.e.processor("s8", -1), "not yet"); r.e.poll(); CHECK(r.e.processor("s3", -1) && !r.e.processor("s8", -1), "nearest first"); for (int i = 0; i < 12; ++i) r.e.poll(); for (int i = 0; i < 9; ++i) CHECK(r.e.processor("s" + std::to_string(i), -1), "patch %d", i);
+  // clicks one by one, and together
+  auto& m = r.d->metronome; m.gain = 1; m.bar = m.beat = true; m.division = false; m.barNote = 91; m.beatNote = 67; for (bool poly : {false, true}) { m.poly = poly; r.e.changed(); r.e.perform(Action::Metronome, 0); r.e.perform(Action::Stop); r.run(0.2); r.e.perform(Action::Metronome, 1); r.e.perform(Action::Play); r.clear(); r.run(0.05); const double hi = r.amp(hz(91), 0, 0.05), lo = r.amp(hz(67), 0, 0.05); CHECK(hi > 0.05 && (lo > hi / 3) == poly, "%d: %f %f", poly, hi, lo); }
+}
+
 static void programs() {
   Rig r; std::vector<Node*> p; for (auto* n : {"p0", "p1", "p2"}) { p.push_back(&Rig::node(*r.setA, Node::Patch, n)); p.back()->hasProgram = true; p.back()->program = (int)p.size() - 1; } auto& q = Rig::node(*r.setB, Node::Patch, "q"); q.hasProgram = q.hasBank = true; q.program = 1; q.bank = 2;
   std::vector<std::vector<uint8_t>> out; r.e.midiOut = [&](const std::string& port, const uint8_t* b, size_t n) { CHECK(port == "synth", "%s", port.c_str()); out.emplace_back(b, b + n); };
@@ -414,7 +421,7 @@ static void stress() {
 int main(int argc, char** argv) {
   QCoreApplication app(argc, argv); std::setlocale(LC_NUMERIC, "C");
   const auto tmp = std::filesystem::temp_directory_path() / ("openstage-live-" + newUid()); std::filesystem::create_directories(tmp);
-  if (argc < 2) { levels(); routing(); notes(); overrides(); patchChange(); programs(); steps(); reloads(); layers(); edited(); lost(); tails(); looptempo(); controls(); clocks(); audioIn(tmp.string()); tunerMute(); alias(); }
+  if (argc < 2) { levels(); routing(); notes(); overrides(); patchChange(); programs(); steps(); reloads(); layers(); edited(); lost(); ahead(); tails(); looptempo(); controls(); clocks(); audioIn(tmp.string()); tunerMute(); alias(); }
   stress();
   std::filesystem::remove_all(tmp);
   std::puts(fails ? "live FAILED" : "live ok"); return fails != 0;

@@ -231,7 +231,7 @@ bool LibraryView::loadStrip(QTreeWidgetItem* i) {
   });
   return true;
 }
-bool LibraryView::saveCurrent(const QString& name, QString* error) { s_.captureAll(); const bool ok = saveSound(s_.node(), name, error); refresh(); return ok; }
+bool LibraryView::saveCurrent(const QString& name, QString* error) { s_.captureAll(); const bool ok = saveSound(s_.node().kind == Node::Concert ? s_.node() : *standalone(s_.node(), s_.root()), name, error); refresh(); return ok; }
 bool saveSound(const Node& n, const QString& name, QString* error) {
   auto tr = [](const char* t) { return LibraryView::tr(t); };
   QString clean = name.trimmed(); clean.remove(QRegularExpression("[/\\\\:*?\"<>|]"));

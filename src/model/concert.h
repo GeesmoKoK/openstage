@@ -166,7 +166,7 @@ struct ConcertDoc {
   bool passUnmapped = true, sendUnusedPrograms = true;
   double masterTuning = 0;          // cents
   struct { bool bar = true, group = false, beat = true, division = false; int barNote = 91, groupNote = 63, beatNote = 84, divNote = 46;
-           int barVel = 127, groupVel = 119, beatVel = 112, divVel = 60, divisionValue = 4; float gain = 0.5f; int output = 0; } metronome;
+           int barVel = 127, groupVel = 119, beatVel = 112, divVel = 60, divisionValue = 4; bool poly = false; float gain = 0.5f; int output = 0; } metronome;
   std::vector<std::string> warnings;  // what could not be brought over, for the user
   Bytes rawPlist;
 };
@@ -181,6 +181,10 @@ std::vector<Node*> patches(Node& root, bool withSkipped = false);  // in list or
 Strip* findStrip(Node& root, const std::string& uid);
 // Before the strips or nodes with these ids are removed: the first strip outside that shares an instrument of theirs takes it over.
 void keepShared(Node& root, const std::vector<std::string>& going);
+// A copy that may leave its concert: strips that share an instrument carry it along. Where it arrives they share again, or the first one keeps it.
+void lendInstruments(Node& copy, Node& from);
+void settleShared(Node& copy, Node* into);
+std::unique_ptr<Node> standalone(const Node&, Node& from);   // a copy that needs nothing of the concert it came from
 // Mappings of a control seen from a patch: the deepest level that has an entry wins. level = where it came from.
 const std::vector<Mapping>* effectiveMappings(const std::vector<Node*>& path, const std::string& control, Node** level = nullptr);
 const Layout& effectiveLayout(const std::vector<Node*>& path);

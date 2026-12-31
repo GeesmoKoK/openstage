@@ -105,7 +105,7 @@ void PatchList::insert(std::vector<std::unique_ptr<Node>> v, const QString& name
   std::string anchor = s_.node().uid;     // each one goes after the one before
   s_.edit(name, [&] {
     std::function<void(Node&)> renumber = [&](Node& k) { if (sameProgram(s_.root(), k)) k.hasProgram = false; for (auto& c : k.children) renumber(*c); };   // a copy does not take the number of the original
-    for (auto& n : v) { renumber(*n); auto p = pathTo(s_.root(), anchor); Node* at = p.back(); Node* parent = at; size_t pos = at->children.size();
+    for (auto& n : v) { settleShared(*n, &s_.root()); renumber(*n); auto p = pathTo(s_.root(), anchor); Node* at = p.back(); Node* parent = at; size_t pos = at->children.size();
       while (parent->kind == Node::Patch || (n->kind == Node::Set && parent->kind == Node::Set)) { Node* up = p[p.size() - 2]; for (size_t i = 0; i < up->children.size(); ++i) if (up->children[i].get() == parent) pos = i + 1; parent = up; p.pop_back(); }
       anchor = n->uid; parent->children.insert(parent->children.begin() + pos, std::move(n)); }
   });
@@ -136,20 +136,25 @@ void PatchList::combine() {
 }
 bool PatchList::typeName(const QKeyEvent& e) {
   if (!naming()) { if (e.key() != Qt::Key_F) return false; naming_ = true; letters_.clear(); typed_.restart(); return true; }
+  auto matches = [&] { std::vector<Node*> v; for (auto* p : patches(s_.root())) if (!letters_.isEmpty() && q(p->name).startsWith(letters_, Qt::CaseInsensitive)) v.push_back(p); return v; };   // a patch on the way is not played
+  if (e.key() != Qt::Key_Escape && (e.key() == Qt::Key_Return || e.key() == Qt::Key_Enter)) if (const auto v = matches(); v.size() > 1) s_.selectNode(std::string(v[0]->uid));
   if (e.key() == Qt::Key_Return || e.key() == Qt::Key_Enter || e.key() == Qt::Key_Escape) { naming_ = false; return true; }
   if (e.key() == Qt::Key_Backspace) letters_.chop(1); else if (!e.text().isEmpty() && e.text()[0].isPrint()) letters_ += e.text(); else return false;
   typed_.restart(); if (letters_.isEmpty()) return true;
-  for (auto* p : patches(s_.root())) if (q(p->name).startsWith(letters_, Qt::CaseInsensitive)) { s_.selectNode(std::string(p->uid)); break; }
+  if (const auto v = matches(); v.size() == 1) s_.selectNode(std::string(v[0]->uid));
   return true;
 }
 bool PatchList::typeNumber(const QString& k) {
   if (k.size() != 1 || k[0] < '0' || k[0] > '9') return false;
   if (!typed_.isValid() || typed_.elapsed() > 1200) digits_.clear();
   typed_.restart(); digits_ = (digits_ + k).right(3); const int n = digits_.toInt();
-  for (auto* p : patches(s_.root())) if (p->hasProgram && p->program + counting().programs == n) { s_.selectNode(std::string(p->uid)); break; }
+  auto go = [this](int k) { for (auto* p : patches(s_.root())) if (p->hasProgram && p->program + counting().programs == k) { s_.selectNode(std::string(p->uid)); break; } };
+  bool longer = false; for (auto* p : patches(s_.root())) if (const int k = p->program + counting().programs; p->hasProgram && n > 0) longer |= k / 10 == n || k / 100 == n;
+  if (longer) QTimer::singleShot(700, this, [this, go, n, now = digits_] { if (digits_ == now && typed_.elapsed() >= 690) go(n); });   // 1 may become 12
+  else go(n);
   return true;
 }
-void PatchList::copy() { auto ids = roots(s_, selected()); if (ids.isEmpty()) return; s_.captureAll(); clip.clear(); for (auto& i : ids) clip.push_back(cloneNode(*pathTo(s_.root(), i.toStdString()).back(), false)); }
+void PatchList::copy() { auto ids = roots(s_, selected()); if (ids.isEmpty()) return; s_.captureAll(); clip.clear(); for (auto& i : ids) { clip.push_back(cloneNode(*pathTo(s_.root(), i.toStdString()).back(), false)); lendInstruments(*clip.back(), s_.root()); } }
 void PatchList::paste() { std::vector<std::unique_ptr<Node>> v; for (auto& n : clip) v.push_back(cloneNode(*n, true)); insert(std::move(v), tr("Paste")); }
 void PatchList::duplicate() { auto ids = roots(s_, selected()); std::vector<std::unique_ptr<Node>> v; s_.captureAll(); for (auto& i : ids) { v.push_back(cloneNode(*pathTo(s_.root(), i.toStdString()).back(), true)); v.back()->name += tr(" copy").toStdString(); } insert(std::move(v), tr("Duplicate")); }
 void PatchList::remove() {
@@ -196,7 +201,7 @@ bool PatchList::exportFile(const QString& path, QString* error) {
     many = fresh(Node::Set, QFileInfo(path).completeBaseName());
     for (auto& i : ids) { Node& n = *pathTo(s_.root(), i.toStdString()).back(); if (n.kind == Node::Patch) many->children.push_back(cloneNode(n, false)); else for (auto* p : patches(n, true)) many->children.push_back(cloneNode(*p, false)); }
   }
-  const bool ok = writePatch(many ? *many : s_.node(), path.toStdString(), &err); if (!ok && error) *error = err.empty() ? tr("The patch could not be written.") : q(err); return ok;
+  const bool ok = writePatch(s_.node().kind == Node::Concert && !many ? s_.node() : *standalone(many ? *many : s_.node(), s_.root()), path.toStdString(), &err); if (!ok && error) *error = err.empty() ? tr("The patch could not be written.") : q(err); return ok;
 }
 void PatchList::fillMenu(QMenu& m) {
   auto act = [&](const QString& t, auto fn) { return m.addAction(t, this, fn); };

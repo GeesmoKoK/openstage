@@ -478,9 +478,12 @@ struct LiveEngine::Impl : AudioCallback {
     if (s) { sigNum = std::clamp(s->sigNum, 1, 99); sigDen = std::clamp(s->sigDen, 1, 64); }
   }
   void neighbours() {
-    prefetch.clear(); if (!doc) return;
+    prefetch.clear(); if (!doc) return;   // all of the concert, the nearest patches first: whichever is chosen is ready
     const auto v = patches(*doc->root); size_t i = 0; while (i < v.size() && v[i]->uid != cur) ++i;
-    for (int d : {1, -1, 2}) if (const long k = (long)i + d; i < v.size() && k >= 0 && k < (long)v.size()) for (auto* n : pathTo(*doc->root, v[(size_t)k]->uid)) for (auto& s : n->strips) if (!states.count(s->uid)) prefetch.push_back(s->uid);
+    std::map<Node*, std::vector<Node*>> up; std::vector<Node*> at; std::function<void(Node&)> walk = [&](Node& n) { at.push_back(&n); if (n.kind == Node::Patch) up[&n] = at; for (auto& c : n.children) walk(*c); at.pop_back(); }; walk(*doc->root);
+    std::set<std::string> seen;
+    for (size_t d = 1; i < v.size() && d < v.size(); ++d) for (const long k : {(long)(i + d), (long)i - (long)d}) if (k >= 0 && k < (long)v.size()) for (auto* n : up[v[(size_t)k]]) for (auto& s : n->strips) if (!states.count(s->uid) && seen.insert(s->uid).second) prefetch.push_back(s->uid);
+    std::reverse(prefetch.begin(), prefetch.end());   // taken from the end
   }
   void select(const std::string& uid, bool now = false) {
     if (!doc || !doc->root) return;
@@ -623,7 +626,7 @@ struct LiveEngine::Impl : AudioCallback {
   int8_t side[128][128];                                         // per split and held key: -1 below, 1 above
   int bankMsb[16] = {}, bankLsb[16] = {}; bool bankSeen[16] = {};
   double clkFirst = 0, clkLast = 0, clkBeats = 0; int clkN = 0;
-  double clickPh = 0, clickF = 1000; float clickG = 0; Smooth masterS, muteS; float recGate = 0;
+  struct { double ph = 0, f = 1000; float g = 0; } clicks[4]; Smooth masterS, muteS; float recGate = 0;
   Graph* g = nullptr;
 
   void alloc() {
@@ -891,14 +894,11 @@ struct LiveEngine::Impl : AudioCallback {
     for (int i = 0; i < n; ++i) {
       if (on && beats + i * step >= tick * perTick - step * 0.5) {
         const long beat = (long)std::floor((double)tick / dv), inBeat = tick - beat * (long)dv; const int inBar = (int)((beat % num + num) % num); ++tick;
-        int note = -1, vel = 0;
-        if (!inBeat && !inBar && m.bar) { note = m.barNote; vel = m.barVel; }
-        else if (!inBeat && inBar && m.group && num % 3 == 0 && num > 3 && inBar % 3 == 0) { note = m.groupNote; vel = m.groupVel; }
-        else if (!inBeat && m.beat) { note = m.beatNote; vel = m.beatVel; }
-        else if (inBeat && m.division) { note = m.divNote; vel = m.divVel; }
-        if (note >= 0) { clickF = 440 * std::pow(2.0, (note - 69) / 12.0); clickG = (float)vel / 127; clickPh = 0; }
+        const bool group = inBar && m.group && num % 3 == 0 && num > 3 && inBar % 3 == 0; bool one = !m.poly;   // one: only the first that is due
+        const struct { bool due; int note, vel; } k[4] = {{!inBeat && !inBar && m.bar, m.barNote, m.barVel}, {!inBeat && group, m.groupNote, m.groupVel}, {!inBeat && m.beat, m.beatNote, m.beatVel}, {(inBeat || m.poly) && m.division, m.divNote, m.divVel}};
+        bool any = false; for (int c = 0; c < 4; ++c) if (k[c].due && !(one && any)) { if (one) for (auto& o : clicks) o.g = 0; any = true; clicks[c] = {0, 440 * std::pow(2.0, (k[c].note - 69) / 12.0), (float)k[c].vel / 127}; }
       }
-      const float y = clickG > 1e-5f ? clickG * (float)std::sin(clickPh) : 0.f; clickPh += 2 * dsp::kPiD * clickF / sr; clickG *= (float)std::exp(-1 / (0.02 * sr));
+      float y = 0; for (auto& c : clicks) if (c.g > 1e-5f) { y += c.g * (float)std::sin(c.ph); c.ph += 2 * dsp::kPiD * c.f / sr; c.g *= (float)std::exp(-1 / (0.02 * sr)); }
       x[0][i] = x[1][i] = y;
     }
   }
@@ -1331,29 +1331,34 @@ bool LiveEngine::takeMoved() {
   for (auto& [k, s] : d->states) for (auto& [n, i] : s->inst) if (auto* e = dynamic_cast<EditedAware*>(i->p.get())) any |= e->takeEdited();
   return any;
 }
-void LiveEngine::keepValues() {
+// before: the steps of undo; those that held the value of now take the new one too, so that undoing something else moves no fader.
+void LiveEngine::keepValues(const std::vector<Node*>& before) {
   if (!d->doc || !d->doc->root || d->compare) return;
+  auto put = [&](Strip& s, auto&& at, const auto& v) {   // at: finds the value in a strip, null when it has none
+    auto* now = at(s); if (!now || *now == v) return; const auto was = *now; *now = v;
+    for (auto* r : before) if (auto* x = findStrip(*r, s.uid)) if (auto* p = at(*x); p && *p == was) *p = v;
+  };
   auto keep = [&](const Mapping& m) {
     if (m.kind == Mapping::AllStrips || noSuchSend(m)) return;
     auto* s = findStrip(*d->doc->root, m.strip); auto st = d->states.find(m.strip); if (!s || st == d->states.end()) return;
     StripState& x = *st->second;
     if (m.kind == Mapping::Strip) switch (m.param) {
-      case StripParam::Volume: if (x.gain != x.mGain) s->gain = x.gain; return;
-      case StripParam::Pan: if (x.pan != x.mPan) s->pan = x.pan; return;
-      case StripParam::Mute: s->mute = x.mute; return;
-      case StripParam::Solo: s->solo = x.solo; return;
-      case StripParam::SendLevel: if ((size_t)m.index < s->sends.size() && !s->sends[(size_t)m.index].mute) s->sends[(size_t)m.index].level = x.send[m.index]; return;
+      case StripParam::Volume: if (x.gain != x.mGain) put(*s, [](Strip& k) { return &k.gain; }, x.gain.load()); return;
+      case StripParam::Pan: if (x.pan != x.mPan) put(*s, [](Strip& k) { return &k.pan; }, x.pan.load()); return;
+      case StripParam::Mute: put(*s, [](Strip& k) { return &k.mute; }, x.mute.load()); return;
+      case StripParam::Solo: put(*s, [](Strip& k) { return &k.solo; }, x.solo.load()); return;
+      case StripParam::SendLevel: if ((size_t)m.index < s->sends.size() && !s->sends[(size_t)m.index].mute) put(*s, [&](Strip& k) { return (size_t)m.index < k.sends.size() ? &k.sends[(size_t)m.index].level : nullptr; }, x.send[m.index].load()); return;
       default: return;
     }
     if (m.kind != Mapping::Plugin) return;
     auto in = d->instOf(m.strip, m.slot); if (!in || !keepable(m, in->id)) return;
     if (m.slot == -1 && !s->aliasOf.empty()) s = findStrip(*d->doc->root, s->aliasOf);
     if (!s) return;
-    Slot* sl = m.slot == -1 ? &s->instrument : m.slot >= 100 ? (size_t)(m.slot - 100) < s->midiFx.size() ? &s->midiFx[(size_t)m.slot - 100] : nullptr : m.slot >= 0 && (size_t)m.slot < s->audioFx.size() ? &s->audioFx[(size_t)m.slot] : nullptr;
-    if (!sl || sl->id != in->id) return;
-    if (m.paramId == kBypass) { sl->bypass = in->bypass; return; }
+    auto slotOf = [&](Strip& k) { Slot* sl = m.slot == -1 ? &k.instrument : m.slot >= 100 ? (size_t)(m.slot - 100) < k.midiFx.size() ? &k.midiFx[(size_t)m.slot - 100] : nullptr : m.slot >= 0 && (size_t)m.slot < k.audioFx.size() ? &k.audioFx[(size_t)m.slot] : nullptr; return sl && sl->id == in->id ? sl : nullptr; };
+    Slot* sl = slotOf(*s); if (!sl) return;
+    if (m.paramId == kBypass) { put(*s, [&](Strip& k) { auto* y = slotOf(k); return y ? &y->bypass : nullptr; }, in->bypass.load()); return; }
     if (sl->id.rfind("vst3:", 0) == 0) return;   // hosted plug-ins keep all of it in their state
-    ParamInfo pi{}; if (Impl::info(*in->p, m.paramId, pi)) if (const float v = in->p->getParam(m.paramId); sl->params.count(m.paramId) ? sl->params[m.paramId] != v : v != pi.def) sl->params[m.paramId] = v;
+    ParamInfo pi{}; if (Impl::info(*in->p, m.paramId, pi)) if (const float v = in->p->getParam(m.paramId); sl->params.count(m.paramId) ? sl->params[m.paramId] != v : v != pi.def) put(*s, [&](Strip& k) { auto* y = slotOf(k); return y ? &y->params.try_emplace(m.paramId, pi.def).first->second : nullptr; }, v);
   };
   std::function<void(Node&)> walk = [&](Node& n) { for (auto& [_, v] : n.mappings) for (auto& m : v) keep(m); for (auto& c : n.children) walk(*c); };
   if (d->set.onPatch == OnPatch::Keep) walk(*d->doc->root);   // every patch that was changed
