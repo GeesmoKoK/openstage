@@ -59,11 +59,11 @@ Session::~Session() {
 
 // ---------------------------------------------------------------- files
 void Session::adopt(std::unique_ptr<ConcertDoc> d, bool asSaved) {
-  dropSending(); entered_.clear(); engine.setConcert(nullptr);
+  dropSending(); entered_.clear(); placed_.clear(); engine.setConcert(nullptr);
   doc_ = std::move(d);
   undo_.clear(); redo_.clear(); savedDepth_ = asSaved ? 0 : -1; engine.takeMoved(); moved_ = false;
   controls_.clear(); strip_.clear(); focus_ = OnNode;
-  engine.setConcert(doc_.get());
+  engine.setConcert(doc_.get()); engine.takeMoved();   // what plug-ins say while they are loaded is no change
   const auto ps = patches(root());
   node_ = ps.empty() ? root().uid : ps[0]->uid;
   if (!ps.empty()) engine.selectPatch(node_, true);
@@ -87,7 +87,7 @@ bool Session::save(const QString& to, QString* error) {
   captureAll();
   if (p != path() || root().name == "Untitled Concert") root().name = QFileInfo(p).completeBaseName().toStdString();
   std::string err;
-  if (!writeConcert(*doc_, p.toStdString(), &err)) { if (error) *error = err.empty() ? tr("The concert could not be written.") : q(err); return false; }
+  if (!writeConcert(*doc_, p.toStdString(), &err, &placed_)) { if (error) *error = err.empty() ? tr("The concert could not be written.") : q(err); return false; }
   doc_->path = p.toStdString(); savedDepth_ = int(undo_.size()); engine.takeMoved(); moved_ = false;
   if (!undo_.empty()) undo_.back().key.clear();         // later edits start a new step
   addRecent(p); if (!autosaved_.isEmpty()) discardRecovery();
@@ -118,7 +118,7 @@ void Session::autosave() {
   captureAll();
   QString to = autosaved_; for (int i = 0; to.isEmpty(); ++i) if (!QFileInfo::exists(kept(i))) to = kept(i);
   std::string err;
-  if (writeConcert(*doc_, to.toStdString(), &err)) { QSettings().setValue(keptKey(to), path()); autosaved_ = to; }
+  if (writeConcert(*doc_, to.toStdString(), &err, &placed_, true)) { QSettings().setValue(keptKey(to), path()); autosaved_ = to; }
 }
 std::optional<Session::Recovery> Session::recoverable() const {
   if (!autosaved_.isEmpty()) return {};
@@ -130,7 +130,7 @@ std::optional<Session::Recovery> Session::recoverable() const {
 bool Session::recover(QString* error) {
   const auto r = recoverable();
   std::string err;
-  auto d = r ? readConcert(r->file.toStdString(), &err) : nullptr;
+  auto d = r ? readConcert(r->file.toStdString(), &err, true) : nullptr;
   if (!d || !d->root) { if (error) *error = q(err); return false; }
   d->path = r->original.toStdString();
   adopt(std::move(d), false); autosaved_ = r->file;
@@ -352,19 +352,23 @@ void Session::passSysEx(const std::string& port, const std::vector<uint8_t>& m) 
     engine.midiOut(s->midiOut, m.data(), m.size()); done.push_back(s->midiOut);
   }
 }
-static QString contentKey(const std::string& file) { QFile f(q(file)); if (!f.open(QIODevice::ReadOnly)) return {}; return QCryptographicHash::hash(f.read(8 << 20), QCryptographicHash::Sha256).toHex(); }
-static bool allowedMidi(const QString& key) { return key.isEmpty() || QSettings().value("midi/allowedFiles").toStringList().contains(key); }   // empty: cannot be read, nothing to send
-void Session::allowMidiFile(const std::string& file) { const auto k = contentKey(file); if (!allowedMidi(k)) QSettings().setValue("midi/allowedFiles", QSettings().value("midi/allowedFiles").toStringList() << k); }
-std::vector<const Strip*> Session::heldMidiFiles() {
-  std::vector<const Strip*> v; std::function<void(Node&)> walk = [&](Node& n) { for (auto& s : n.strips) if (s->type == StripType::External && !s->midiFile.empty()) if (const auto k = contentKey(s->midiFile); !allowedMidi(k) && !declined_.contains(k)) v.push_back(s.get()); for (auto& c : n.children) walk(*c); };
+static QByteArray midiContent(const std::string& file) { QFile f(q(file)); return f.open(QIODevice::ReadOnly) && f.size() <= (8 << 20) ? f.read(8 << 20) : QByteArray(); }   // empty: cannot be used
+static QString contentKey(const QByteArray& b) { return QCryptographicHash::hash(b, QCryptographicHash::Sha256).toHex(); }
+static QStringList allowedMidi() { return QSettings().value("midi/allowedFiles").toStringList(); }
+static void allowMidi(const QString& key) { auto l = allowedMidi(); if (!l.contains(key)) QSettings().setValue("midi/allowedFiles", l << key); }
+std::vector<Session::HeldMidi> Session::heldMidiFiles() {
+  std::vector<HeldMidi> v; const auto ok = allowedMidi() + declined_;
+  std::function<void(Node&)> walk = [&](Node& n) { for (auto& s : n.strips) if (s->type == StripType::External && !s->midiFile.empty()) if (const auto b = midiContent(s->midiFile); !b.isEmpty()) if (const auto k = contentKey(b); !ok.contains(k)) v.push_back({k, QFileInfo(q(s->midiFile)).fileName(), q(s->midiOut)}); for (auto& c : n.children) walk(*c); };
   walk(root()); return v;
 }
-void Session::answerMidiFiles(bool send) {
-  for (auto* s : heldMidiFiles()) if (send) allowMidiFile(s->midiFile); else declined_ << contentKey(s->midiFile);
+void Session::answerMidiFiles(const QStringList& keys, bool send) {
+  for (auto& k : keys) if (send) allowMidi(k); else declined_ << k;
   if (send) { entered_.clear(); sendFiles(); }
 }
-bool Session::sendMidiFile(const Strip& s, QString* error) {
-  std::vector<TimedMidi> v; std::string err; if (!readMidiFile(s.midiFile, v, &err)) { if (error) *error = q(err); return false; }
+bool Session::sendMidiFile(const Strip& s, QString* error, bool chosen) {   // read once: what is checked is what is sent
+  const auto file = midiContent(s.midiFile); std::vector<TimedMidi> v; const auto key = contentKey(file);
+  if (file.isEmpty() || !parseMidiFile(reinterpret_cast<const uint8_t*>(file.constData()), size_t(file.size()), v)) { if (error) *error = tr("It cannot be read, or it is not a standard MIDI file of type 0 or 1."); return false; }
+  if (chosen) allowMidi(key); else if (!allowedMidi().contains(key)) { if (!declined_.contains(key)) QTimer::singleShot(0, this, &Session::midiFilesHeld); return false; }
   if (s.midiOut.empty()) { if (error) *error = tr("The strip has no MIDI port."); return false; }
   size_t bytes = 0; for (auto& e : v) bytes += e.data.size();
   if (toSend_.size() + v.size() > 500000 || sendBytes_ + bytes > (16 << 20)) { if (error) *error = tr("Too much is waiting to be sent."); return false; }
@@ -380,9 +384,8 @@ void Session::dropSending() {   // what was cut short may have left notes on
   toSend_.clear(); sendBytes_ = 0; if (engine.midiOut) for (auto& p : ports) for (int c = 0; c < 16; ++c) { const uint8_t off[] = {uint8_t(0xb0 | c), 123, 0}; engine.midiOut(p, off, 3); }
 }
 void Session::sendFiles() {   // those of the patch each time, those of its set and the concert when they are entered
-  const auto was = std::move(entered_); entered_.clear(); bool held = false;
-  for (auto* n : pathTo(root(), engine.currentPatch())) { entered_ << q(n->uid); if (n->kind == Node::Patch || !was.contains(q(n->uid))) for (auto& s : n->strips) if (s->type == StripType::External && !s->midiFile.empty()) { const auto k = contentKey(s->midiFile); if (allowedMidi(k)) sendMidiFile(*s); else held |= !declined_.contains(k); } }
-  if (held) QTimer::singleShot(0, this, &Session::midiFilesHeld);
+  const auto was = std::move(entered_); entered_.clear();
+  for (auto* n : pathTo(root(), engine.currentPatch())) { entered_ << q(n->uid); if (n->kind == Node::Patch || !was.contains(q(n->uid))) for (auto& s : n->strips) if (s->type == StripType::External && !s->midiFile.empty()) sendMidiFile(*s); }
 }
 void Session::openMidi() {
   if (headless()) return;

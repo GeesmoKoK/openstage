@@ -1,5 +1,6 @@
 // Concert and patch bundles: folders of property lists. What the samples prove is read and written; the rest stays as it was.
 #include "concert_file.h"
+#include "sonora/dsp_api.h"
 #include <QFile>
 #include <QString>
 #include <algorithm>
@@ -340,7 +341,7 @@ struct Writer {
 
 // ---- reading ----
 struct Reader {
-  Context cx; size_t total = 0; int nodes = 0; std::string* error; std::set<std::string> uids; std::vector<std::pair<Node*, Value>> later; std::map<std::string, Node*> byPath;
+  Context cx; size_t total = 0; int nodes = 0; std::string* error; std::set<std::string> uids; std::vector<std::pair<Node*, Value>> later; std::map<std::string, Node*> byPath; bool own = false;
 
   std::unique_ptr<Node> node(const fs::path& at, const std::string& path, int depth) {
     auto n = std::make_unique<Node>(); Value top; std::string why;
@@ -429,27 +430,48 @@ static void applyExtra(const fs::path& bundle, Reader& r, ConcertDoc* doc, Node&
     for (auto& s : n->strips) merge(encStrip(*s), part(strips, s->uid), [&](const json& m) { extra::dec(m, *s); });
   }
   eachFile(root, [&](std::string& f) {
-    if (known.count(f)) return;
+    if (known.count(f) || (r.own && fs::path(f).is_absolute())) return;
     const fs::path p = inside(bundle, f); if (p.empty()) { r.cx.warn("Files outside the concert are not opened: " + f.substr(0, 200)); f.clear(); } else f = p.string();
   });
 }
 
 // Compares what the new files say with the model; the difference goes in openstage.json. Copies media into the bundle.
-static bool writeExtra(const fs::path& tmp, const fs::path& source, Node& decoded, const std::map<std::string, Node*>& byPath, bool link, ConcertDoc* was, ConcertDoc* now, Node& model, std::string* error) {
+static bool writeExtra(const fs::path& tmp, const fs::path& source, Node& decoded, const std::map<std::string, Node*>& byPath, bool link, ConcertDoc* was, ConcertDoc* now, Node& model, std::string* error, Placed* placed = nullptr, bool keepPaths = false) {
   std::set<std::string> known; eachFile(decoded, [&](std::string& f) { known.insert(f); });
   std::map<std::string, std::string> moved; std::set<std::string> taken; bool ok = true;
   eachFile(model, [&](std::string& f) {
     if (!ok || known.count(f)) return;
     if (auto i = moved.find(f); i != moved.end()) { f = i->second; return; }
-    std::error_code e; const fs::path from(f); if (!fs::is_regular_file(from, e)) return;   // offline: the name is kept, reading reports it
-    std::string rel; const fs::path real = fs::weakly_canonical(from, e);
-    if (const auto r = real.lexically_relative(source); !source.empty() && !r.empty() && *r.begin() != ".." && r != "." && *r.begin() != kRoot) rel = r.generic_string();
-    if (rel.empty() || inside(tmp, rel).empty()) rel = std::string(kMedia) + "/" + fileName(from.stem().string(), safeName("x" + from.extension().string()) ? from.extension().string().c_str() : "", taken);
-    const fs::path to = tmp / rel; fs::create_directories(to.parent_path(), e);
-    if (!fs::exists(to, e)) { if (link && !real.lexically_relative(source).string().starts_with("..")) fs::create_hard_link(real, to, e); if (!fs::exists(to)) { e.clear(); fs::copy_file(from, to, e); } if (e) ok = fail(error, "cannot copy " + f + " into the concert: " + e.message()); }
+    if (keepPaths) return;
+    std::error_code e; fs::path from(f);
+    if (placed && !source.empty()) if (auto i = placed->find(f); i != placed->end()) {   // our own copy, when the original is gone or has not changed
+      std::error_code x; const fs::path mine = inside(source, i->second);
+      if (!mine.empty() && fs::is_regular_file(mine, x) && (!fs::is_regular_file(from, x) || (fs::file_size(from, x) == fs::file_size(mine, x) && fs::last_write_time(from, x) <= fs::last_write_time(mine, x)))) from = mine;
+    }
+    if (!fs::is_regular_file(from, e)) return;   // offline: the name is kept, reading reports it
+    auto within = [&](const fs::path& real) { const auto r = real.lexically_relative(source); return !source.empty() && !r.empty() && *r.begin() != ".." && r != "." && *r.begin() != kRoot ? r.generic_string() : std::string(); };
+    auto place = [&](const fs::path& real, const std::string& rel) {
+      const fs::path to = tmp / rel; std::error_code e; fs::create_directories(to.parent_path(), e); if (fs::exists(to, e)) return;
+      if (link && !real.lexically_relative(source).string().starts_with("..")) fs::create_hard_link(real, to, e);
+      if (!fs::exists(to)) { e.clear(); fs::copy_file(real, to, e); } if (e) ok = fail(error, "cannot copy " + real.string() + " into the concert: " + e.message());
+    };
+    const fs::path real = fs::weakly_canonical(from, e); std::string rel = within(real); std::vector<fs::path> samples; fs::path base = real.parent_path();
+    if (fold(real.extension().string()) == ".sfz") for (auto& n : sonora::dsp::sfzSamples(real.string())) {   // an instrument in many files goes as a whole
+      const fs::path one = fs::weakly_canonical(n, e); const auto kind = fold(one.extension().string());
+      if (e || !fs::is_regular_file(one, e) || (kind != ".wav" && kind != ".flac" && kind != ".aif" && kind != ".aiff" && kind != ".ogg") || (!rel.empty() && within(one).empty())) continue;   // a concert of somebody else must not collect files of ours
+      samples.push_back(one); while (!base.empty() && base != base.root_path() && *one.lexically_relative(base).begin() == "..") base = base.parent_path();
+    }
+    std::string dir;
+    if (rel.empty() || inside(tmp, rel).empty()) {
+      if (samples.empty()) rel = std::string(kMedia) + "/" + fileName(real.stem().string(), safeName("x" + real.extension().string()) ? real.extension().string().c_str() : "", taken);
+      else { dir = std::string(kMedia) + "/" + fileName(real.stem().string(), "", taken) + "/"; rel = dir + real.lexically_relative(base).generic_string(); if (inside(tmp, rel).empty()) return void(ok = fail(error, "the folders of " + f + " are too deep or have names that cannot be used")); }
+    }
+    place(real, rel);
+    for (auto& one : samples) if (const auto to = dir.empty() ? within(one) : dir + one.lexically_relative(base).generic_string(); ok && !to.empty() && !inside(tmp, to).empty()) place(one, to);
     moved[f] = rel; f = rel;
   });
   if (!ok) return false;
+  if (placed) *placed = moved;
   json j{{"version", 1}}; auto keep = [&](const char* group, const std::string& key, json d) { if (d.is_object() && d.empty()) return; if (key.empty()) j[group] = std::move(d); else j[group][key] = std::move(d); };
   if (was) { keep("doc", "", extra::diff(enc(*was), enc(*now))); keep("layout", "", extra::diff(encLayout(decoded.layout), encLayout(model.layout))); }
   std::function<void(const Node&, const Node&, const std::string&)> walk = [&](const Node& a, const Node& b, const std::string& path) {
@@ -530,19 +552,20 @@ static Value base() {                                     // window state of the
   a.plist.at("$top") = {{"Version", 47057}, {"globalTuning", 0}, {"currentNode", node}}; return a.plist;
 }
 
-std::unique_ptr<ConcertDoc> readConcert(const std::string& path, std::string* error) {
+std::unique_ptr<ConcertDoc> readConcert(const std::string& path, std::string* error, bool own) {
   try {
     const fs::path bundle = existing(path); if (bundle.empty() || !fs::is_directory(bundle)) { fail(error, "there is no concert at " + path); return nullptr; }
-    Reader r; r.error = error; auto d = load(bundle, r, bundle.filename().string()); if (!d) return nullptr;
+    Reader r; r.error = error; r.own = own; auto d = load(bundle, r, bundle.filename().string()); if (!d) return nullptr;
     applyExtra(bundle, r, d.get(), *d->root); d->path = path;
     d->warnings = r.warnings(); return d;
   } catch (const std::exception& e) { fail(error, e.what()); return nullptr; }
 }
 
-bool writeConcert(const ConcertDoc& doc, const std::string& path, std::string* error) {
+bool writeConcert(const ConcertDoc& doc, const std::string& path, std::string* error, Placed* placed, bool keepPaths) {
   if (!doc.root) return fail(error, "the concert is empty");
   const fs::path source = existing(doc.path); const bool link = source == existing(path);
-  return replace(path, kRoot, error, [&](const fs::path& tmp) {
+  Placed files; if (placed) files = *placed;
+  const bool ok = replace(path, kRoot, error, [&](const fs::path& tmp) {
     auto model = cloneDoc(doc); Writer w; w.error = error; w.title = source.filename().string(); { Layout l; if (!doc.root->layout.raw.empty()) decodeLayout(doc.root->layout.raw, l, w.cx); }
     w.collect(*model->root); w.complete(*model->root);
     if (!w.node(*model->root, tmp / kRoot, model.get())) return false;
@@ -557,8 +580,10 @@ bool writeConcert(const ConcertDoc& doc, const std::string& path, std::string* e
     if (!source.empty() && fs::is_directory(source)) { carry(source, tmp, {kData, kRoot, kExtra, kMedia}, link); if (plain(source / kRoot, fs::file_type::directory)) carryPatches(source / kRoot, tmp / kRoot, w, link); }
     if (std::error_code e; !fs::exists(tmp / "base.plistZ", e) && !spill(tmp / "base.plistZ", plist::deflate(plist::write(base())), error)) return false;
     Reader r; r.error = error; auto back = load(tmp, r, w.title); if (!back) return false;   // also proves that the new files can be read
-    return writeExtra(tmp, source, *back->root, r.byPath, link, back.get(), model.get(), *model->root, error);
+    return writeExtra(tmp, source, *back->root, r.byPath, link, back.get(), model.get(), *model->root, error, &files, keepPaths);
   });
+  if (ok && placed && !keepPaths) *placed = std::move(files);
+  return ok;
 }
 
 std::unique_ptr<Node> readPatch(const std::string& path, std::string* error) {

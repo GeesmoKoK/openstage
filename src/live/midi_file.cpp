@@ -1,5 +1,4 @@
 #include "midi_file.h"
-#include <QFile>
 #include <algorithm>
 
 namespace osg {
@@ -48,12 +47,5 @@ bool parseMidiFile(const uint8_t* data, size_t size, std::vector<TimedMidi>& out
   const bool smpte = div & 0x8000; double per = smpte ? 1000.0 / std::max(1, (256 - int(div >> 8)) * int(div & 255)) : 500.0 / div, ms = 0; uint64_t at = 0;
   for (auto& e : all) { ms += double(e.tick - at) * per; at = e.tick; if (e.tempo) { if (!smpte) per = e.tempo / 1000.0 / div; } else out.push_back({ms, std::move(e.data)}); }
   return true;
-}
-bool readMidiFile(const std::string& file, std::vector<TimedMidi>& out, std::string* error) {
-  QFile f(QString::fromStdString(file)); out.clear();
-  if (!f.open(QIODevice::ReadOnly)) { if (error) *error = f.errorString().toStdString(); return false; }
-  const auto b = f.read(8 << 20);
-  if (f.atEnd() && parseMidiFile((const uint8_t*)b.constData(), (size_t)b.size(), out)) return true;
-  if (error) *error = "It is not a standard MIDI file of type 0 or 1"; return false;
 }
 }

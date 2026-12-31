@@ -1313,7 +1313,11 @@ void LiveEngine::resetControl(const std::string& uid) {
   }
   c->st->fromHw = false; c->st->picked = false;
 }
-bool LiveEngine::takeMoved() { return d->moved.exchange(false); }
+bool LiveEngine::takeMoved() {
+  bool any = d->moved.exchange(false);
+  for (auto& [k, s] : d->states) for (auto& [n, i] : s->inst) if (auto* e = dynamic_cast<EditedAware*>(i->p.get())) any |= e->takeEdited();
+  return any;
+}
 void LiveEngine::keepValues() {
   if (!d->doc || !d->doc->root || d->compare) return;
   auto keep = [&](const Mapping& m) {

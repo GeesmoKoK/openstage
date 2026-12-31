@@ -258,7 +258,7 @@ class Modifier : public MidiFx {
 
 class Arp : public MidiFx {
  public:
-  enum { RUN, RATE, MODE, OCT, GATE, SWING, VEL, LATCH, SYNC, LEN, STEP1, HOLD = STEP1 + 16 };
+  enum { RUN, RATE, MODE, OCT, GATE, SWING, VEL, LATCH, SYNC, LEN, STEP1, HOLD = STEP1 + 16, CLEAR, BACK };
   Arp() {
     add("Run", "", 0, 1, 1, true, 2); add("Rate", "", 1, 14, 5, true, 14);
     add("Order", "", 0, 7, 0, true, 8);   // up, down, up/down, down/up, outside in, random, as played, chord
@@ -268,11 +268,14 @@ class Arp : public MidiFx {
     add("Steps", "", 1, 16, 16, true, 16);
     for (auto* n : kStepNames) add(n, "%", 0, 100, 100);  // velocity of the step, 0 = rest
     add("Latch Mode", "", 0, 2, 0, true, 3);     // what a key does to latched notes: start anew, transpose them, join them
+    add("Clear", "", 0, 1, 0, true, 2); add("Delete Last", "", 0, 1, 0, true, 2);   // latched notes; they spring back
   }
   void reset() override { MidiFx::reset(); nh_ = 0; pedal_ = false; k_ = 0; next_ = -1; }
  protected:
   struct Key { uint8_t note, vel, ch; bool down; };
   void run(const MidiBuf& in, const TransportInfo& t) override {
+    if (pb(CLEAR)) { Base::setParam(CLEAR, 0); int n = 0; for (int k = 0; k < nh_; ++k) if (h_[k].down) h_[n++] = h_[k]; nh_ = n; }
+    if (pb(BACK)) { Base::setParam(BACK, 0); if (nh_) --nh_; }
     b0_ = t.ppq; drop();   // Latch may have been switched off
     const bool jump = next_ >= 0 && std::fabs(b0_ - next_) > 0.01, rate = div() != div_;
     if (rate && !pb(SYNC)) { const double at = org_ + k_ * div_; div_ = div(); org_ = at; k_ = 0; }  // the next step stays where it was

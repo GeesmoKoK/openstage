@@ -60,8 +60,10 @@ class Session : public QObject {
   Node* layoutOwner();                                // level whose layout is on screen
   Layout& layout() { return layoutOwner()->layout; }
   // MIDI files that came with somebody else's concert are held back until the user agrees; known by their content.
-  std::vector<const Strip*> heldMidiFiles(); void answerMidiFiles(bool send); static void allowMidiFile(const std::string& file);
-  bool sendMidiFile(const Strip&, QString* error = nullptr);   // at its own tempo, after what is still being sent
+  struct HeldMidi { QString key, name, port; };   // key = hash of what the file holds
+  std::vector<HeldMidi> heldMidiFiles(); void answerMidiFiles(const QStringList& keys, bool send);
+  bool sendMidiFile(const Strip&, QString* error = nullptr, bool chosen = false);   // chosen: the user has just picked it
+    // at its own tempo, after what is still being sent
   void passSysEx(const std::string& port, const std::vector<uint8_t>&);   // to the external strips that let it through
   ScreenControl* control(const QString& uid);
   QString assignHardware(const QString& control, const Assignment&);   // returns the name of another control that hears the same
@@ -124,7 +126,8 @@ class Session : public QObject {
   QTimer tick_, auto_, ports_;
   std::unique_ptr<sonora::IMidiDriver> midi_;
   struct Due { double at; std::string port; std::vector<uint8_t> data; };
-  std::deque<Due> toSend_; size_t sendBytes_ = 0; QStringList declined_; QTimer sender_; QStringList entered_; void sendDue(); void dropSending(); void sendFiles();
+  std::deque<Due> toSend_; size_t sendBytes_ = 0; QStringList declined_; std::map<std::string, std::string> placed_;   // see writeConcert
+  QTimer sender_; QStringList entered_; void sendDue(); void dropSending(); void sendFiles();
   QStringList inputs_, outputs_;
   QStringList nodes_; int askedIn_ = 0, askedOut_ = 0; bool channelsLook_ = true, moved_ = false, audioWanted_ = false; QString autosaved_;   // file of this run, empty = none
   QString audioProblem_; qint64 audioRetry_ = 0;

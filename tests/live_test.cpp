@@ -267,6 +267,17 @@ static void layers() {   // a layer that is off, how hard the keyboard must be p
   CHECK(r.e.hardwareValue("f") < 0, "not moved"); r.m(0xB0, 20, 127); r.run(0.01); CHECK(r.e.hardwareValue("f") == 1 && r.e.controlValue("f") > 0.99f, "hardware at the top");
 }
 
+struct Windowed : sonora::Processor, EditedAware {   // like a plug-in with a window of its own
+  static inline bool touched = false;
+  void prepare(double, int) override {} void process(sonora::AudioBuf&, const sonora::AudioBuf*, const sonora::MidiBuf&, sonora::MidiBuf&, const sonora::TransportInfo&) override {}
+  int paramCount() const override { return 0; } sonora::ParamInfo paramInfo(int) const override { return {}; } void setParam(int, float) override {} float getParam(int) const override { return 0; }
+  size_t saveState(uint8_t*, size_t) const override { return 0; } bool loadState(const uint8_t*, size_t) override { return true; } bool takeEdited() override { return std::exchange(touched, false); }
+};
+static void edited() {
+  sonora::ProcessorRegistry::add({"test.windowed", "Test", "Windowed", true, []() -> std::unique_ptr<sonora::Processor> { return std::make_unique<Windowed>(); }});
+  Rig r; auto& p = Rig::node(*r.setA, Node::Patch, "p0"); auto& x = Rig::strip(p, StripType::Instrument, "w"); x.instrument.id = "test.windowed"; r.go("p0"); r.e.takeMoved(); CHECK(!r.e.takeMoved(), "at rest"); Windowed::touched = true; CHECK(r.e.takeMoved() && !r.e.takeMoved(), "an edit in its own window is a change");
+}
+
 static void programs() {
   Rig r; std::vector<Node*> p; for (auto* n : {"p0", "p1", "p2"}) { p.push_back(&Rig::node(*r.setA, Node::Patch, n)); p.back()->hasProgram = true; p.back()->program = (int)p.size() - 1; } auto& q = Rig::node(*r.setB, Node::Patch, "q"); q.hasProgram = q.hasBank = true; q.program = 1; q.bank = 2;
   std::vector<std::vector<uint8_t>> out; r.e.midiOut = [&](const std::string& port, const uint8_t* b, size_t n) { CHECK(port == "synth", "%s", port.c_str()); out.emplace_back(b, b + n); };
@@ -389,7 +400,7 @@ static void stress() {
 int main(int argc, char** argv) {
   QCoreApplication app(argc, argv); std::setlocale(LC_NUMERIC, "C");
   const auto tmp = std::filesystem::temp_directory_path() / ("openstage-live-" + newUid()); std::filesystem::create_directories(tmp);
-  if (argc < 2) { levels(); routing(); notes(); overrides(); patchChange(); programs(); steps(); reloads(); layers(); tails(); looptempo(); controls(); clocks(); audioIn(tmp.string()); tunerMute(); alias(); }
+  if (argc < 2) { levels(); routing(); notes(); overrides(); patchChange(); programs(); steps(); reloads(); layers(); edited(); tails(); looptempo(); controls(); clocks(); audioIn(tmp.string()); tunerMute(); alias(); }
   stress();
   std::filesystem::remove_all(tmp);
   std::puts(fails ? "live FAILED" : "live ok"); return fails != 0;

@@ -3,9 +3,10 @@
 #include <mutex>
 #include "plughost/vst3_plugin.h"
 #include "sonora/processor.h"
+#include "live/processors.h"
 
 namespace tram {
-class Vst3Processor : public sonora::Processor {
+class Vst3Processor : public sonora::Processor, public osg::EditedAware {
  public:
   explicit Vst3Processor(std::string uid) : uid_(std::move(uid)) {}
   ~Vst3Processor() override;
@@ -26,7 +27,7 @@ class Vst3Processor : public sonora::Processor {
   pro::Vst3Plugin* plugin() const { return plugin_.get(); }  // null when missing
   const std::string& error() const { return error_; }        // why it is not running / its state was refused; "" if all is well
   bool ownsState() const { return plugin_ && !useKept_; }    // false: saveState() only returns what loadState() was given
-  bool takeEdited();                                         // edited in its own window since the last call
+  bool takeEdited() override;                                         // edited in its own window since the last call
   bool serviceRestart();                                     // handles restartComponent; true = latency changed, rebuild the graph
 
  private:

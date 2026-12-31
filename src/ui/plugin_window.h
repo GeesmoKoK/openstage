@@ -1,5 +1,6 @@
 // Window of one plug-in: generic controls for the built-in processors, the native editor for VST3; bypass and presets for both.
 #pragma once
+#include <QJsonObject>
 #include <QPointer>
 #include <QWidget>
 #include "look.h"
@@ -14,6 +15,7 @@ class PluginWindow : public QWidget {
  public:
   PluginWindow(Session&, const QString& strip, int slot, QWidget* parent);
   ~PluginWindow() override;
+  QJsonObject settings(); void apply(const QJsonObject& settings, const QString& title);   // what a preset holds
   bool savePreset(const QString& name); void loadPreset(const QString& name); QStringList presets() const; void openPresetFile(const QString& path);
   void loadFile(const QString& path);
  protected:

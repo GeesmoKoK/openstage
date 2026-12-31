@@ -253,12 +253,13 @@ void MainWindow::startUp(int choice) {
   if (choice == 0) return newDialog();
   if (choice != 2 && !s_.recent().isEmpty() && openConcert(s_.recent().first()) && choice == 3) setMode(FullMode);
 }
-void MainWindow::askMidiFiles() {
-  if (findChild<QMessageBox*>("midiFiles")) return; const auto held = s_.heldMidiFiles(); if (held.empty()) return;
-  QStringList l; for (auto* s : held) if (l.size() < 12) l << tr("%1, to %2").arg(QFileInfo(q(s->midiFile)).fileName(), s->midiOut.empty() ? tr("no port") : q(s->midiOut));
-  auto* m = new QMessageBox(QMessageBox::Question, tr("MIDI files"), tr("This concert sends MIDI files to your instruments. They can change the settings and sounds that an instrument has stored. Send them only if you trust where the concert comes from.") + "\n\n" + l.join("\n"), QMessageBox::NoButton, this);
-  m->setObjectName("midiFiles"); m->setTextFormat(Qt::PlainText); m->setAttribute(Qt::WA_DeleteOnClose); auto* yes = m->addButton(tr("Send them"), QMessageBox::AcceptRole); auto* no = m->addButton(tr("Do not send"), QMessageBox::RejectRole); m->setDefaultButton(no);
-  connect(m, &QMessageBox::finished, this, [this, m, yes] { s_.answerMidiFiles(m->clickedButton() == yes); }); m->open();
+void MainWindow::askMidiFiles() {   // the answer holds for exactly the files that are shown
+  const auto held = s_.heldMidiFiles(); QStringList l, keys; for (auto& h : held) { keys << h.key; l << tr("%1, to %2").arg(h.name, h.port.isEmpty() ? tr("no port") : h.port); }
+  if (auto* was = findChild<QMessageBox*>("midiFiles")) { if (was->property("keys").toStringList() == keys) return; was->disconnect(this); delete was; }   // about another concert
+  if (held.empty()) return;
+  auto* m = new QMessageBox(QMessageBox::Question, tr("MIDI files"), tr("This concert sends MIDI files to your instruments. They can change the settings and sounds that an instrument has stored. Send them only if you trust where the concert comes from.") + "\n\n" + QStringList(l.mid(0, 12)).join("\n") + (l.size() > 12 ? "\n" + tr("and %1 more, listed under the details").arg(l.size() - 12) : QString()), QMessageBox::NoButton, this);
+  m->setObjectName("midiFiles"); m->setProperty("keys", keys); m->setTextFormat(Qt::PlainText); m->setAttribute(Qt::WA_DeleteOnClose); if (l.size() > 12) m->setDetailedText(l.join("\n")); auto* yes = m->addButton(tr("Send them"), QMessageBox::AcceptRole); auto* no = m->addButton(tr("Do not send"), QMessageBox::RejectRole); m->setDefaultButton(no); m->setEscapeButton(no);
+  connect(m, &QMessageBox::finished, this, [this, m, yes, keys] { s_.answerMidiFiles(keys, m->clickedButton() == yes); }); m->open();
 }
 bool MainWindow::openConcert(const QString& p) {
   QString e; if (!s_.open(p, &e)) { tell(tr("Open concert"), tr("%1 could not be opened.\n%2").arg(QFileInfo(p).fileName(), e)); return false; }

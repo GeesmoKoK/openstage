@@ -71,3 +71,4 @@ Delete Last; layer properties cannot be copied.
 
 After a security review: a MIDI file that the user did not choose on this computer is held back until the user agrees, since a concert from
 somebody else could change what an instrument has stored. Files are known by their content. At most 16 MB wait to be sent.
+The answer holds only for the files that were shown, by their content.

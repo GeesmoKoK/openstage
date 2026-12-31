@@ -47,6 +47,10 @@ struct ScriptApi {                    // osg.script; the text is also Slot::stat
   virtual std::string error() const = 0;                                  // "" = running well
   virtual std::string takeLog() = 0;                                      // what Trace() wrote since the last call
 };
+struct EditedAware {                  // has a window of its own that changes it
+  virtual ~EditedAware() = default;
+  virtual bool takeEdited() = 0;                                         // since the last call
+};
 struct OfflineAware {                 // waits for its own worker instead of dropping out
   virtual ~OfflineAware() = default;
   virtual void setOffline(bool) = 0;

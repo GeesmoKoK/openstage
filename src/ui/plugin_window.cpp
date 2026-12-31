@@ -155,7 +155,7 @@ class WaveView : public QWidget {
   }
   Session& s_; const std::string strip_; const int slot_; std::shared_ptr<sonora::Processor> p_; PlaybackApi* file_; LoopbackApi* loop_;
 };
-bool pressOnly(const std::string& id, const QString& n) { return id == "osg.playback" ? n == "Next Marker" || n == "Previous Marker" || n == "Return To Start" : id == "osg.loopback" && n == "Clear"; }
+bool pressOnly(const std::string& id, const QString& n) { return id == "osg.playback" ? n == "Next Marker" || n == "Previous Marker" || n == "Return To Start" : (id == "osg.loopback" && n == "Clear") || (id == "osg.arp" && (n == "Clear" || n == "Delete Last")); }
 }  // namespace
 
 PluginWindow::PluginWindow(Session& s, const QString& strip, int slot, QWidget* parent) : QWidget(parent, Qt::Tool), s_(s), strip_(strip), slot_(slot) { setAttribute(Qt::WA_DeleteOnClose); setObjectName("pluginWindow"); build(); }
@@ -181,6 +181,7 @@ QWidget* PluginWindow::paramWidget(const sonora::ParamInfo& pi, const QString& s
   }
   return w;
 }
+static std::pair<std::string, QJsonObject> copied;   // plug-in and its settings
 void PluginWindow::build() {
   const std::string st = strip_.toStdString(); auto* x = s_.slot(st, slot_); auto* strip = findStrip(s_.root(), st); if (!x || !strip) return;
   id_ = x->id; proc_ = s_.engine.processor(st, slot_); setWindowTitle(q(x->name) + " - " + q(strip->name));
@@ -193,6 +194,9 @@ void PluginWindow::build() {
     connect(b, &QToolButton::clicked, this, [this, by] { const int n = preset_->count() - 1, i = preset_->currentIndex(); if (n < 1) return; const int to = i < 1 ? (by > 0 ? 1 : n) : std::clamp(i + by, 1, n); if (to != i) { preset_->setCurrentIndex(to); loadPreset(preset_->currentText()); } }); }
   auto* more = toolButton("folder", tr("Preset menu"), tr("Save, import or return to the default settings.")); more->setPopupMode(QToolButton::InstantPopup); auto* m = new QMenu(more); more->setMenu(m); h->addWidget(more);
   m->addAction(tr("Save preset..."), this, [this, fill] { auto* in = new QInputDialog(this); in->setAttribute(Qt::WA_DeleteOnClose); in->setWindowTitle(tr("Save preset")); in->setLabelText(tr("Name:")); connect(in, &QInputDialog::textValueSelected, this, [this, fill](const QString& n) { savePreset(n); fill(); }); in->open(); });
+  auto* gone = m->addAction(tr("Delete preset"), this, [this, fill] { const QString n = preset_->currentText(); if (preset_->currentIndex() < 1) return; auto* ask = new QMessageBox(QMessageBox::Question, tr("Delete preset"), tr("Delete the preset %1? The sound stays as it is.").arg(n), QMessageBox::Yes | QMessageBox::Cancel, this); ask->setAttribute(Qt::WA_DeleteOnClose); connect(ask, &QMessageBox::finished, this, [this, fill, n](int r) { if (r == QMessageBox::Yes) { QFile::remove(presetDir() + "/" + n + ".json"); fill(); } }); ask->open(); });
+  m->addSeparator(); m->addAction(tr("Copy settings"), this, [this] { copied = {id_, settings()}; }); auto* put = m->addAction(tr("Paste settings"), this, [this] { if (copied.first == id_) apply(copied.second, tr("Paste settings")); });
+  connect(m, &QMenu::aboutToShow, this, [this, gone, put] { gone->setEnabled(preset_->currentIndex() > 0); put->setEnabled(copied.first == id_); }); m->addSeparator();
   m->addAction(tr("Default settings"), this, [this, st] { if (!proc_) return; s_.edit(tr("Default settings"), [&] { for (int i = 0; i < proc_->paramCount(); ++i) { const auto p = proc_->paramInfo(i); proc_->setParam(p.id, p.def); } if (auto* y = s_.slot(st, slot_)) { y->params.clear(); y->preset.clear(); } }); });
   if (id_.rfind("vst3:", 0) == 0) m->addAction(tr("Import .vstpreset..."), this, [this] { const auto f = QFileDialog::getOpenFileName(this, {}, {}, tr("VST3 presets (*.vstpreset)")); if (!f.isEmpty()) openPresetFile(f); });
   h->addStretch(); v->addWidget(head);
@@ -278,17 +282,23 @@ void PluginWindow::nativeEditor() {
 void PluginWindow::dragEnterEvent(QDragEnterEvent* e) { if (file_ && audioFiles(e->mimeData()).size() == 1) e->acceptProposedAction(); }
 void PluginWindow::dropEvent(QDropEvent* e) { if (const auto f = audioFiles(e->mimeData()); file_ && f.size() == 1) { e->acceptProposedAction(); loadFile(f[0]); } }
 void PluginWindow::loadFile(const QString& f) { s_.edit(tr("Load %1").arg(QFileInfo(f).fileName()), [&] { if (auto* y = s_.slot(strip_.toStdString(), slot_)) y->file = f.toStdString(); }); }
+QJsonObject PluginWindow::settings() {
+  QJsonObject o, ps; auto* y = s_.slot(strip_.toStdString(), slot_); if (!y) return o; s_.captureAll(); for (auto& [k, v] : y->params) ps[QString::number(k)] = v;
+  o["params"] = ps; o["file"] = q(y->file); o["preset"] = q(y->preset); o["state"] = QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(y->state.data()), qsizetype(y->state.size())).toBase64()); return o;
+}
 bool PluginWindow::savePreset(const QString& name) {
   QString n = name.trimmed(); n.remove(QRegularExpression("[/\\\\:*?\"<>|]")); auto* y = s_.slot(strip_.toStdString(), slot_); if (n.isEmpty() || n.startsWith('.') || !y) return false;
-  s_.captureAll(); QJsonObject o, ps; for (auto& [k, v] : y->params) ps[QString::number(k)] = v;
-  o["params"] = ps; o["file"] = q(y->file); o["state"] = QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(y->state.data()), qsizetype(y->state.size())).toBase64());
+  auto o = settings(); o.remove("preset");
   QSaveFile f(presetDir() + "/" + n + ".json"); if (!f.open(QIODevice::WriteOnly) || f.write(QJsonDocument(o).toJson()) < 0 || !f.commit()) return false;
   y->preset = n.toStdString(); return true;
 }
 void PluginWindow::loadPreset(const QString& name) {
-  QFile f(presetDir() + "/" + name + ".json"); if (!f.open(QIODevice::ReadOnly)) return; const auto o = QJsonDocument::fromJson(f.readAll()).object(); const QByteArray state = QByteArray::fromBase64(o["state"].toString().toLatin1());
-  s_.edit(tr("Preset %1").arg(name), [&] {
-    auto* y = s_.slot(strip_.toStdString(), slot_); if (!y) return; y->params.clear(); y->preset = name.toStdString(); y->file = o["file"].toString().toStdString(); y->state.assign(state.begin(), state.end());
+  QFile f(presetDir() + "/" + name + ".json"); if (!f.open(QIODevice::ReadOnly)) return; auto o = QJsonDocument::fromJson(f.readAll()).object(); o["preset"] = name; apply(o, tr("Preset %1").arg(name));
+}
+void PluginWindow::apply(const QJsonObject& o, const QString& title) {
+  const QByteArray state = QByteArray::fromBase64(o["state"].toString().toLatin1());
+  s_.edit(title, [&] {
+    auto* y = s_.slot(strip_.toStdString(), slot_); if (!y) return; y->params.clear(); y->preset = o["preset"].toString().toStdString(); y->file = o["file"].toString().toStdString(); y->state.assign(state.begin(), state.end());
     if (proc_ && id_.rfind("vst3:", 0) != 0) for (int i = 0; i < proc_->paramCount(); ++i) { const auto p = proc_->paramInfo(i); proc_->setParam(p.id, p.def); }
     const auto ps = o["params"].toObject(); for (auto i = ps.begin(); i != ps.end(); ++i) { const float val = float(i.value().toDouble()); y->params[i.key().toInt()] = val; if (proc_) proc_->setParam(i.key().toInt(), val); }
     if (proc_ && !state.isEmpty()) proc_->loadState(y->state.data(), y->state.size());

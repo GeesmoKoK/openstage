@@ -1,4 +1,5 @@
 // The program window, driven offscreen through its real widgets. "ui_test" runs every group at once; "ui_test <group>" runs one.
+#include <QDirIterator>
 #include <QMimeData>
 #include <QApplication>
 #include <QDir>
@@ -42,6 +43,8 @@
 #include "ui/windows.h"
 #include "ui/workspace.h"
 #include "sonora/processor_registry.h"
+#include "sonora/dsp_api.h"
+#include "../engine/media/audio_file.h"
 using namespace osg; using namespace osg::ui;
 static int fails = 0;
 #define CHECK(x) do { if (!(x)) { ++fails; std::printf("%s:%d: %s\n", __FILE__, __LINE__, #x); } } while (0)
@@ -269,6 +272,23 @@ static void round14() {
   wait(); out.clear(); s.selectNode(a); CHECK(until([&] { return has({0x90, 0x3C, 0x40}) == 1; })); CHECK(has({0xF0, 0x7D, 1, 0xF7}) == 1);
   s.selectStrip(id); wait(); r.w.inspector->openTab("MIDI output"); wait(); auto* b = r.w.inspector->findChild<QPushButton*>("midiFile"); CHECK(b && b->text() == "set.mid"); if (qEnvironmentVariableIsSet("SHOTS")) r.w.inspector->grab().save(qEnvironmentVariable("SHOTS") + "/r14.png"); if (auto* no = r.w.inspector->findChild<QPushButton*>("noMidiFile")) no->click(); CHECK(findStrip(s.root(), id)->midiFile.empty()); s.engine.midiOut = {};
 }
+static void round15() {
+  Rig r("Bare Stage"); auto& s = r.s; QTemporaryDir d; const std::string a = [&] { r.act("instrumentStrip"); return s.strip()->uid; }(), b = [&] { r.act("instrumentStrip"); return s.strip()->uid; }();
+  s.edit("range", [&] { auto* x = findStrip(s.root(), a); x->keyLow = 40; x->keyHigh = 60; x->velLow = 20; x->floatHigh = 3; }); auto button = [&](const char* n) { return r.w.inspector->findChild<QPushButton*>(n); };
+  s.selectStrip(a); wait(150); CHECK(button("copyLayer")); if (!button("copyLayer")) return; button("copyLayer")->click(); s.selectStrip(b); wait(150); button("pasteLayer")->click(); { auto* x = findStrip(s.root(), b); CHECK(x->keyLow == 40 && x->keyHigh == 60 && x->velLow == 20 && x->floatHigh == 3); }
+  // settings from one plug-in to another of the same kind
+  auto choose = [&](QWidget* w, const QString& t) { for (auto* m : w->findChildren<QMenu*>()) for (auto* x : m->actions()) if (x->text() == t) { emit m->aboutToShow(); CHECK(x->isEnabled()); x->trigger(); return; } CHECK(false); };
+  auto* one = r.w.openPlugin(q(a), -1); auto* two = r.w.openPlugin(q(b), -1); CHECK(one && two); const int id = s.engine.processor(a, -1)->paramInfo(0).id; const auto pi = s.engine.processor(a, -1)->paramInfo(0); s.setParam(a, -1, id, pi.max); choose(one, "Copy settings"); choose(two, "Paste settings"); CHECK(s.engine.processor(b, -1)->getParam(id) == pi.max); r.act("undo"); one->close(); two->close(); wait();
+  // files: a track that goes away stays in the concert, an sfz takes its samples along
+  auto wav = [&](const QString& f) { QDir().mkpath(QFileInfo(f).path()); std::string e; sonora::WriterSpec w; w.sampleRate = 48000; auto o = sonora::createAudioWriter(f.toStdString(), w, &e); std::vector<float> x(9600, 0.25f); CHECK(o && o->write(x.data(), x.size() / 2) && o->close()); };
+  const auto song = d.filePath("stick/song.wav"), sfz = d.filePath("kit/map/kit.sfz"); wav(song); wav(d.filePath("kit/samples/a.wav")); QDir().mkpath(d.filePath("kit/map")); { QFile f(sfz); CHECK(f.open(QIODevice::WriteOnly)); f.write("<control> default_path=../samples/\n<region> sample=a.wav key=60\n"); }
+  s.edit("files", [&] { auto* x = findStrip(s.root(), a); x->instrument = {}; x->instrument.id = "osg.playback"; x->instrument.file = song.toStdString(); auto* y = findStrip(s.root(), b); y->instrument = {}; y->instrument.id = "sonora.sampler"; y->instrument.file = sfz.toStdString(); });
+  QString e; const auto at = d.filePath("Show.concert"); CHECK(s.save(at, &e)); r.act("newPatch"); s.autosave(); CHECK(!QFileInfo::exists(dataDir("autosave") + "/session.concert/media")); CHECK(QFile::remove(song)); QDir(d.filePath("kit")).removeRecursively(); CHECK(s.save(at, &e)); CHECK(s.save(at, &e));
+  Session t; CHECK(t.open(at, &e)); const auto kept = q(t.slot(a, -1)->file); CHECK(kept.startsWith(QFileInfo(at).canonicalFilePath()) && QFileInfo::exists(kept)); const auto kit = t.slot(b, -1)->file; CHECK(sonora::dsp::sfzSamples(kit).size() == 1 && QFileInfo::exists(q(sonora::dsp::sfzSamples(kit)[0]))); CHECK(!t.dirty());
+  const auto more = d.filePath("Copy.concert"); CHECK(t.save(more, &e)); Session u; CHECK(u.open(more, &e)); const auto k2 = u.slot(b, -1)->file; CHECK(k2 != kit && QFileInfo::exists(q(sonora::dsp::sfzSamples(k2).at(0))));
+  wav(d.filePath("secret.wav")); { QFile f(q(k2)); CHECK(f.open(QIODevice::Append)); f.write("<region> sample=../../../../../secret.wav key=61\n<region> sample=../../../../secret.wav key=62\n<region> sample=../../../../../../secret.wav key=63\n"); } CHECK(u.save(d.filePath("Third.concert"), &e)); QDirIterator i(d.filePath("Third.concert"), {"secret*"}, QDir::Files, QDirIterator::Subdirectories); CHECK(!i.hasNext());
+  bool near = false; for (auto& x : sonora::dsp::sfzSamples(k2)) near |= QFileInfo::exists(q(x)) && x.find("secret") != std::string::npos; CHECK(near);   // it was within reach
+}
 static void stage() {
   Rig r("Keyboard Rig", true); auto* st = r.w.stage; r.act("modePerform"); CHECK(!r.w.patches->isVisible() && st->isVisible()); const auto kid = r.ctl(ControlType::Keyboard)->uid; const QRectF k = st->screenRect(q(kid)); const QPointF p(k.center().x(), k.bottom() - 8);
   mouse(st, QEvent::MouseButtonPress, p); CHECK(until([&] { return !r.s.engine.heldNotes(kid).empty(); })); float pk[2] = {}; CHECK(until([&] { r.s.engine.masterMeter(pk); return pk[0] > .001f; })); mouse(st, QEvent::MouseButtonRelease, p); CHECK(until([&] { return r.s.engine.heldNotes(kid).empty(); }));
@@ -301,7 +321,7 @@ static void windows() {
   std::map<QString, QString> used; for (auto* a : r.w.shortcuts->actions()) for (auto& k : a->shortcuts()) { auto& o = used[k.toString()]; if (!o.isEmpty()) { ++fails; std::printf("same key: %s %s\n", qPrintable(o), qPrintable(a->objectName())); } o = a->objectName(); } auto* np = r.w.action("newPatch"); CHECK(r.w.shortcuts->assign(np, QKeySequence("Ctrl+J")) && np->shortcut() == QKeySequence("Ctrl+J"));
 }
 int main(int argc, char** argv) {
-  static const std::vector<std::pair<const char*, void (*)()>> groups{{"patches", patchList}, {"round1", round1}, {"round2", round2}, {"round3", round3}, {"round4", round4}, {"round5", round5}, {"round6", round6}, {"round7", round7}, {"round8", round8}, {"round9", round9}, {"round10", round10}, {"round11", round11}, {"round12", round12}, {"round13", round13}, {"round14", round14}, {"stage", stage}, {"layout", layoutMode}, {"strips", strips}, {"inspectors", inspectors}, {"files", files}, {"windows", windows}};
+  static const std::vector<std::pair<const char*, void (*)()>> groups{{"patches", patchList}, {"round1", round1}, {"round2", round2}, {"round3", round3}, {"round4", round4}, {"round5", round5}, {"round6", round6}, {"round7", round7}, {"round8", round8}, {"round9", round9}, {"round10", round10}, {"round11", round11}, {"round12", round12}, {"round13", round13}, {"round14", round14}, {"round15", round15}, {"stage", stage}, {"layout", layoutMode}, {"strips", strips}, {"inspectors", inspectors}, {"files", files}, {"windows", windows}};
   qputenv("QT_QPA_PLATFORM", "offscreen"); QTemporaryDir home; for (auto [k, v] : {std::pair{"XDG_CONFIG_HOME", "/c"}, {"XDG_DATA_HOME", "/d"}}) { QDir().mkpath(home.path() + v); qputenv(k, (home.path() + v).toUtf8()); }
   QApplication app(argc, argv); app.setOrganizationName("OpenStage"); app.setApplicationName(argc > 1 ? QString("OpenStage test ") + argv[1] : QString("OpenStage"));   // the XDG folders above count on Linux only; elsewhere the groups would share settings and recovery
   QSettings::setDefaultFormat(QSettings::IniFormat); if (argc > 1) QSettings().clear(); app.setQuitOnLastWindowClosed(false);

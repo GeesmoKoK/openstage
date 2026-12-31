@@ -1,5 +1,6 @@
 // sonora.sampler (WAV / SFZ / SF2 via TinySoundFont) and sonora.drums (16 pads)
 #define TSF_IMPLEMENTATION
+#include <algorithm>
 #include "../third_party/tsf.h"
 #include "base.h"
 #include "inst.h"
@@ -18,7 +19,7 @@ struct Zone {
   int sample = -1, lokey = 0, hikey = 127, lovel = 1, hivel = 127, root = 60, loopMode = 0 /*0 none 1 oneshot 2 cont 3 sustain*/, loopS = -1, loopE = -1, offset = 0, end = -1, swLast = -1, seqLen = 1, seqPos = 1, group = 0, offBy = 0, release = 0;
   float tune = 0, vol = 0, pan = 0, att = 0.001f, dec = 0.f, sus = 1.f, rel = 0.02f, keytrack = 100, veltrack = 1.f, cut = 0;
 };
-struct Patch { std::vector<std::unique_ptr<Sample>> smp; std::vector<Zone> zones; int swLo = -1, swHi = -1, swDefault = -1; std::string name; };
+struct Patch { std::vector<std::unique_ptr<Sample>> smp; std::vector<Zone> zones; int swLo = -1, swHi = -1, swDefault = -1; std::string name; std::vector<std::string>* list = nullptr; /* only names the samples */ };
 int noteNum(const std::string& s) {
   if (s.empty()) return 0; if (std::isdigit((unsigned char)s[0]) || s[0] == '-') return std::atoi(s.c_str());
   static const int base[7] = {9, 11, 0, 2, 4, 5, 7}; int c = std::tolower(s[0]) - 'a'; if (c < 0 || c > 6) return 0; int n = base[c]; size_t i = 1; if (i < s.size() && (s[i] == '#')) { ++n; ++i; } else if (i < s.size() && s[i] == 'b') { --n; ++i; }
@@ -28,7 +29,7 @@ std::string dirOf(const std::string& p) { size_t k = p.find_last_of("/\\"); retu
 bool loadSample(const std::string& path, Sample& s) { WavData w; if (!loadWavFile(path, w)) return false; s.ch = std::min(2, w.channels); s.sr = w.sampleRate; s.frames = w.frames; s.d.resize((size_t)w.frames * s.ch); for (int i = 0; i < w.frames; ++i) for (int c = 0; c < s.ch; ++c) s.d[(size_t)i * s.ch + c] = w.data[(size_t)i * w.channels + c]; return true; }
 void applyOp(Zone& z, Patch& pa, const std::string& k, const std::string& v, const std::string& dir, std::map<std::string, int>& cache) {
   auto f = [&] { return (float)std::atof(v.c_str()); };
-  if (k == "sample") { std::string path = std::filesystem::path(v).is_absolute() ? v : dir + v; for (auto& c : path) if (c == '\\') c = '/'; if (path.rfind("//", 0) == 0 && dir.rfind("//", 0) != 0 && dir.rfind("\\\\", 0) != 0) { z.sample = -1; return; }  /* no other computer's files */ auto it = cache.find(path); if (it == cache.end()) { auto s = std::make_unique<Sample>(); if (loadSample(path, *s)) { pa.smp.push_back(std::move(s)); it = cache.emplace(path, (int)pa.smp.size() - 1).first; } else { z.sample = -1; return; } } z.sample = it->second; }
+  if (k == "sample") { std::string path = std::filesystem::path(v).is_absolute() ? v : dir + v; for (auto& c : path) if (c == '\\') c = '/'; if (path.rfind("//", 0) == 0 && dir.rfind("//", 0) != 0 && dir.rfind("\\\\", 0) != 0) { z.sample = -1; return; }  /* no other computer's files */ if (pa.list) { pa.list->push_back(path); return; } auto it = cache.find(path); if (it == cache.end()) { auto s = std::make_unique<Sample>(); if (loadSample(path, *s)) { pa.smp.push_back(std::move(s)); it = cache.emplace(path, (int)pa.smp.size() - 1).first; } else { z.sample = -1; return; } } z.sample = it->second; }
   else if (k == "lokey") z.lokey = noteNum(v); else if (k == "hikey") z.hikey = noteNum(v); else if (k == "key") z.lokey = z.hikey = z.root = noteNum(v);
   else if (k == "pitch_keycenter") z.root = noteNum(v); else if (k == "lovel") z.lovel = (int)f(); else if (k == "hivel") z.hivel = (int)f(); else if (k == "tune") z.tune += f(); else if (k == "transpose") z.tune += 100 * f();
   else if (k == "volume") z.vol = f(); else if (k == "pan") z.pan = f() / 100.f; else if (k == "offset") z.offset = (int)f(); else if (k == "end") z.end = (int)f(); else if (k == "loop_start" || k == "loopstart") z.loopS = (int)f(); else if (k == "loop_end" || k == "loopend") z.loopE = (int)f();
@@ -55,6 +56,8 @@ bool parseSfz(const std::string& path, Patch& pa) {
   return !pa.zones.empty();
 }
 }
+
+std::vector<std::string> sfzSamples(const std::string& path) { std::vector<std::string> l; Patch pa; pa.list = &l; parseSfz(path, pa); std::sort(l.begin(), l.end()); l.erase(std::unique(l.begin(), l.end()), l.end()); return l; }
 
 class Sampler : public InstBase, public SampleLoadable {
  public:
