@@ -470,9 +470,12 @@ static void round24() {
     auto p = s.engine.processor(id, -1); auto* pb = dynamic_cast<PlaybackApi*>(p.get()); CHECK(pb && until([&] { return pb->length() > 3.9; }, 60000)); if (!pb) return; pb->setMarkers({{"A", 0}, {"B", 2}}); s.edit("map", [&] { Mapping m; m.kind = Mapping::Plugin; m.strip = id; m.slot = -1; for (int i = 0; i < p->paramCount(); ++i) if (!std::strcmp(p->paramInfo(i).name, "Next Marker")) m.paramId = p->paramInfo(i).id; s.root().mappings["l"] = {m}; });
     struct Paints : QObject { int n = 0; bool eventFilter(QObject*, QEvent* e) override { n += e->type() == QEvent::Paint; return false; } } paints; r.w.stage->installEventFilter(&paints); wait(400); const auto v = r.w.stage->view(*s.control("l")); CHECK(v.items.size() == 2 && v.items[0].current); paints.n = 0; wait(200); const int idle = paints.n; pb->locate(3); CHECK(until([&] { return paints.n > idle; }, 60000)); CHECK(idle == 0 && r.w.stage->view(*s.control("l")).items[1].current); }
 }
-static void round25() {   // with the plug-in that is built for tests
+static std::string testGain() {   // the plug-in that is built for tests
   auto& sc = tram::PluginScanner::instance(); bool done = false; auto c = QObject::connect(&sc, &tram::PluginScanner::finished, [&] { done = true; }); sc.scan({QCoreApplication::applicationDirPath() + "/testplugs"}); CHECK(until([&] { return done; })); QObject::disconnect(c);
-  std::string uid; for (auto& p : sc.plugins()) if (p.name == "Tram Test Gain") uid = p.uid; CHECK(!uid.empty()); if (uid.empty()) return;
+  std::string uid; for (auto& p : sc.plugins()) if (p.name == "Tram Test Gain") uid = p.uid; CHECK(!uid.empty()); return uid;
+}
+static void round25() {
+  const auto uid = testGain(); if (uid.empty()) return;
   QTemporaryDir d; QString e; Rig r("Bare Stage"); auto& s = r.s; r.act("instrumentStrip"); const auto id = s.strip()->uid, home = s.engine.currentPatch(); s.edit("fx", [&] { Slot x; x.id = "vst3:" + uid; x.name = "Gain"; findStrip(s.root(), id)->audioFx = {x}; });
   auto at = [&] { return s.engine.processor(id, 0)->getParam(7); }; auto is = [&](float v) { return until([&] { return std::fabs(at() - v) < 1e-3; }); }; CHECK(is(1));
   // undo goes to the value before, and an older value does not come back over what its own window did
@@ -491,6 +494,11 @@ static void round25() {   // with the plug-in that is built for tests
   auto name = [&](const char* n) { save->trigger(); auto* in = w->findChild<QInputDialog*>(); CHECK(in); if (in) { in->setTextValue(n); in->accept(); } wait(); return w->findChild<QMessageBox*>("replacePreset"); }; auto file = [&](const char* n) { QFile o(w->presetDir() + "/" + n + ".json"); return o.open(QIODevice::ReadOnly) ? o.readAll() : QByteArray(); };
   const auto first = file("Lead"); s.setParam(id, 0, 7, .3f); wait(100); auto* box = name(" lead "); CHECK(box && file("Lead") == first); if (box) box->reject(); wait(); CHECK(file("Lead") == first); CHECK(!name("Other") && !file("Other").isEmpty()); box = name("Lead"); CHECK(box); if (box) box->button(QMessageBox::Yes)->click(); wait(); CHECK(file("Lead") != first);
   QDir(w->presetDir()).removeRecursively();
+}
+static void round26() {   // undo of something else leaves alone what was set in the plug-in's own window
+  const auto uid = testGain(); if (uid.empty()) return; Rig r("Bare Stage"); auto& s = r.s; r.act("instrumentStrip"); const auto id = s.strip()->uid; s.edit("fx", [&] { Slot x; x.id = "vst3:" + uid; x.name = "Gain"; findStrip(s.root(), id)->audioFx = {x}; });
+  auto is = [&](float v) { return until([&] { return std::fabs(s.engine.processor(id, 0)->getParam(7) - v) < 1e-3; }); }; const float gain = findStrip(s.root(), id)->gain;
+  s.setParam(id, 0, 7, .6f); s.edit("level", [&] { findStrip(s.root(), id)->gain = .5f; }); s.engine.processor(id, 0)->setParam(7, .2f); wait(100); r.act("undo"); CHECK(findStrip(s.root(), id)->gain == gain && is(.2f)); r.act("redo"); CHECK(findStrip(s.root(), id)->gain == .5f && is(.2f)); r.act("undo"); r.act("undo"); CHECK(is(1));
 }
 static void stage() {
   Rig r("Keyboard Rig", true); auto* st = r.w.stage; r.act("modePerform"); CHECK(!r.w.patches->isVisible() && st->isVisible()); const auto kid = r.ctl(ControlType::Keyboard)->uid; const QRectF k = st->screenRect(q(kid)); const QPointF p(k.center().x(), k.bottom() - 8);
@@ -524,7 +532,7 @@ static void windows() {
   std::map<QString, QString> used; for (auto* a : r.w.shortcuts->actions()) for (auto& k : a->shortcuts()) { auto& o = used[k.toString()]; if (!o.isEmpty()) { ++fails; std::printf("same key: %s %s\n", qPrintable(o), qPrintable(a->objectName())); } o = a->objectName(); } auto* np = r.w.action("newPatch"); CHECK(r.w.shortcuts->assign(np, QKeySequence("Ctrl+J")) && np->shortcut() == QKeySequence("Ctrl+J"));
 }
 int main(int argc, char** argv) {
-  static const std::vector<std::pair<const char*, void (*)()>> groups{{"patches", patchList}, {"round1", round1}, {"round2", round2}, {"round3", round3}, {"round4", round4}, {"round5", round5}, {"round6", round6}, {"round7", round7}, {"round8", round8}, {"round9", round9}, {"round10", round10}, {"round11", round11}, {"round12", round12}, {"round13", round13}, {"round14", round14}, {"round15", round15}, {"round16", round16}, {"round17", round17}, {"round18", round18}, {"round19", round19}, {"round20", round20}, {"round21", round21}, {"round22", round22}, {"round23", round23}, {"round24", round24}, {"round25", round25}, {"stage", stage}, {"layout", layoutMode}, {"strips", strips}, {"inspectors", inspectors}, {"files", files}, {"windows", windows}};
+  static const std::vector<std::pair<const char*, void (*)()>> groups{{"patches", patchList}, {"round1", round1}, {"round2", round2}, {"round3", round3}, {"round4", round4}, {"round5", round5}, {"round6", round6}, {"round7", round7}, {"round8", round8}, {"round9", round9}, {"round10", round10}, {"round11", round11}, {"round12", round12}, {"round13", round13}, {"round14", round14}, {"round15", round15}, {"round16", round16}, {"round17", round17}, {"round18", round18}, {"round19", round19}, {"round20", round20}, {"round21", round21}, {"round22", round22}, {"round23", round23}, {"round24", round24}, {"round25", round25}, {"round26", round26}, {"stage", stage}, {"layout", layoutMode}, {"strips", strips}, {"inspectors", inspectors}, {"files", files}, {"windows", windows}};
   qputenv("QT_QPA_PLATFORM", "offscreen"); QTemporaryDir home; for (auto [k, v] : {std::pair{"XDG_CONFIG_HOME", "/c"}, {"XDG_DATA_HOME", "/d"}}) { QDir().mkpath(home.path() + v); qputenv(k, (home.path() + v).toUtf8()); }
   QApplication app(argc, argv); app.setOrganizationName("OpenStage"); app.setApplicationName(argc > 1 ? QString("OpenStage test ") + argv[1] : QString("OpenStage"));   // the XDG folders above count on Linux only; elsewhere the groups would share settings and recovery
   QSettings::setDefaultFormat(QSettings::IniFormat); if (argc > 1) QSettings().clear(); app.setQuitOnLastWindowClosed(false);

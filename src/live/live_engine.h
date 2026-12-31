@@ -65,6 +65,7 @@ class LiveEngine {
   std::string controlTarget(const std::string& control) const;                   // parameter name
   void resetControl(const std::string& control);                                 // to the saved value
   bool takeMoved();                                                              // a mapped control changed something since the last call
+  void letGo();                                          // the end: closes the audio device and stops what external instruments still play
   void resendPrograms(const std::string& port);          // an external instrument is back: bank and program once more
   void keepValues(const std::vector<Node*>& before = {}, Node* into = nullptr);   // into: a copy of the concert; this one and the engine stay as they are
                                                                                                                      // what mapped controls changed -> concert, before saving

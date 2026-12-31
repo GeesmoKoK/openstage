@@ -52,7 +52,7 @@ Session::Session(QObject* parent) : QObject(parent) {
   adopt(newConcert(), true);
 }
 Session::~Session() {
-  dropSending(); engine.setMidiOutDirect(nullptr); if (midi_) midi_->setInputCallback({});
+  dropSending(); if (midi_) midi_->setInputCallback({}); engine.letGo(); engine.setMidiOutDirect(nullptr);
   midi_.reset();
   engine.closeAudio();
   engine.setConcert(nullptr);
@@ -340,7 +340,14 @@ void Session::captureStates() {
         auto p = engine.processor(s->uid, i); auto* own = dynamic_cast<EditedAware*>(p.get());
         if (!own || !own->ownsState()) continue;
         if (const size_t need = p->saveState(nullptr, 0)) { Bytes b(need); b.resize(p->saveState(b.data(), b.size())); newState(s->uid, i, std::move(b)); }
-        if (!sl->params.empty()) { for (auto& [id, v] : sl->params) v = p->getParam(id); engine.captured(s->uid, i, sl->params); }   // else they would undo what was set in its own window
+        if (!sl->params.empty()) {
+          for (auto& [id, v] : sl->params) {
+            const float was = std::exchange(v, p->getParam(id)); if (v == was) continue;   // the steps of undo that held the same go along
+            for (auto* steps : {&undo_, &redo_}) for (auto& step : *steps) if (auto* x = findStrip(*step.doc->root, s->uid)) {
+              Slot* k = i < 0 ? &x->instrument : i >= 100 ? (size_t(i - 100) < x->midiFx.size() ? &x->midiFx[size_t(i - 100)] : nullptr) : size_t(i) < x->audioFx.size() ? &x->audioFx[size_t(i)] : nullptr;
+              if (k && k->id == sl->id) if (auto o = k->params.find(id); o != k->params.end() && o->second == was) o->second = v; }
+          }
+          engine.captured(s->uid, i, sl->params); }   // else they would undo what was set in its own window
       }
     }
     for (auto& c : n.children) walk(*c);

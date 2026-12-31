@@ -125,7 +125,7 @@ struct StripState {                  // what a strip keeps between graphs
   // ---- audio thread ----
   std::vector<float> buf[2]; MidiEvent ev[kEv]; int nEv = 0;
   Held held[kHeld]; int nHeld = 0, pedalNotes = 0; bool sustain = false, killing = false;
-  int bend = 8192, touch = 0, sentTune = 0; uint64_t block = 0; bool live = false;
+  int bend = 8192, touch = 0, sentTune = 0; uint64_t block = 0; bool live = false, panic = false;
   double age = 0, quiet = 0; float fade = 1;
   Smooth fader, coef[4], sendS[kSends];
   int zeroAt = 0, crossings = 0, hot = 0, calm = 0, winPos = 0; double gapSum = 0, gapSq = 0, energy = 0, lastRms = 0; float prev = 0;  // feedback detector
@@ -194,7 +194,7 @@ struct LiveEngine::Impl : AudioCallback {
   Ports ports, outs;
   MpscQueue<In, 8192> evq; Ring<Up, 8192> up; Ring<MOut, 8192> mout; Ring<Pair, 1 << 18> rec; Ring<Pair, 1 << 14> tune;
   std::atomic<Graph*> next{nullptr}, inUse{nullptr};
-  std::atomic<double> bpm{120}, beatsA{0}, silence{8}; std::atomic<int> sigNum{4}, sigDen{4}, cmd{0} /* 1 play 2 stop 3 continue */, octave{0}, hwMove{(int)HwMove::Jump};
+  std::atomic<double> bpm{120}, beatsA{0}, silence{8}; std::atomic<int> sigNum{4}, sigDen{4}, cmd{0} /* 1 play 2 stop 3 continue 4 play at once: who sends the clock does not wait */, octave{0}, hwMove{(int)HwMove::Jump};
   std::atomic<bool> playingA{false}, metroOn{false}, muted{false}, learning{false}, recOn{false}, countIn{false}, tunerA{false}, clockIn{true};
   std::atomic<int> recOut{0}, tunerInput{-1}, sounding{0}; std::atomic<uint32_t> blocks{0}, dropped{0};
   std::atomic<float> cpuA{0}, masterPeak[2]{};
@@ -632,7 +632,7 @@ struct LiveEngine::Impl : AudioCallback {
   double beats = 0, samples = 0; int64_t lastCb = 0; int curFrame = 0, countLeft = 0; bool playing = false; uint64_t blockNo = 0;
   int8_t side[128][128];                                         // per split and held key: -1 below, 1 above
   int bankMsb[16] = {}, bankLsb[16] = {}; bool bankSeen[16] = {};
-  double clkFirst = 0, clkLast = 0, clkBeats = 0; int clkN = 0, clkPort = -1;
+  double clkFirst = 0, clkLast = 0, clkBeats = 0; int clkN = 0, clkPort = -1, learnt = -1;
   struct { double ph = 0, f = 1000; float g = 0; } clicks[4]; Smooth masterS, muteS; float recGate = 0;
   Graph* g = nullptr;
 
@@ -745,7 +745,7 @@ struct LiveEngine::Impl : AudioCallback {
       st.nHeld = st.pedalNotes = 0; st.sustain = false;
       if (e.g->type != StripType::Instrument && e.g->type != StripType::External) continue;
       for (int c = 0; c < (e.g->type == StripType::External ? 1 : 16); ++c) for (int cc : {64, 120, 123}) push(st, 0xB0 | c, cc, 0, curFrame);
-      for (auto& m : e.g->midi) m->p->reset();
+      st.panic = true;
     }
     for (auto& p : keys) for (auto& k : p) k.store(0, std::memory_order_relaxed);
     std::memset(side, 0, sizeof side);
@@ -804,7 +804,7 @@ struct LiveEngine::Impl : AudioCallback {
   void clock(const In& i, double at) {
     if (!clockIn) return;
     if (i.port != clkPort) { if (clkN && at - clkLast < sr) return; clkPort = i.port; clkN = 0; }   // one device leads until it is silent for a second
-    if (i.st == 0xFA) { cmd = 1; clkBeats = 0; clkN = 0; }
+    if (i.st == 0xFA) { cmd = 4; clkBeats = 0; clkN = 0; }
     if (i.st == 0xFB) cmd = 3;
     if (i.st == 0xFC) cmd = 2;
     if (i.st != 0xF8) return;
@@ -827,7 +827,8 @@ struct LiveEngine::Impl : AudioCallback {
     if (i.st >= 0xF0) { clock(i, samples + frame); if (i.st != 0xF8) up.push({Up::Monitor, i.port, i.st, i.d1, i.d2, true, Action::None, 0, 0, i.t}); return; }
     const int st = i.st & 0xF0, ch = i.st & 15; const bool on = st == 0x90 && i.d2, off = st == 0x80 || (st == 0x90 && !i.d2);
     lastMidi.store(i.t, std::memory_order_relaxed); if (i.port >= 0) heard[i.port][ch].store(i.t, std::memory_order_relaxed);
-    if (learning && !off && i.kind == In::Midi && !(st == 0xB0 && i.d1 >= 120)) { learning = false; up.push({Up::Learn, i.port, i.st, i.d1, i.d2, true, Action::None, 0, 0, i.t}); return; }
+    const int what = (i.port + 1) << 16 | i.st << 8 | i.d1;   // a button or pedal that was learned comes up: not the next one
+    if (learning && !off && i.kind == In::Midi && !(st == 0xB0 && (i.d1 >= 120 || (!i.d2 && what == learnt)))) { learnt = what; learning = false; up.push({Up::Learn, i.port, i.st, i.d1, i.d2, true, Action::None, 0, 0, i.t}); return; }
     if ((on || off) && i.port >= 0) { auto& k = keys[i.port][i.d1 & 127]; k.store((uint16_t)(on ? k | 1 << ch : k & ~(1 << ch)), std::memory_order_relaxed); }
     const bool taken = i.kind == In::Midi && controls(i, i.t); bool used = true;
     if (on) { if (!taken) noteOn(i.port, ch, i.d1 & 127, i.d2 & 127, frame); }
@@ -1022,7 +1023,9 @@ struct LiveEngine::Impl : AudioCallback {
         if (off) continue;
         AudioBuf a{}; a.nframes = n; MidiBuf mi{st.ev, st.nEv, kEv}, mo{evA, 0, kEv}; m->p->process(a, nullptr, mi, mo, t);
         std::copy_n(evA, mo.n, st.ev); st.nEv = mo.n;
+        if (st.panic) m->p->reset();   // after it has let its own notes go
       }
+      st.panic = false;
       if (s.type == StripType::External) { for (int k = 0; k < st.nEv; ++k) send(s, st.ev[k]); st.nEv = 0; }
     }
     sounding.store(held, std::memory_order_relaxed);
@@ -1072,7 +1075,7 @@ struct LiveEngine::Impl : AudioCallback {
     int e = 0;
     for (int pos = 0; pos < frames;) {
       if (const int c = cmd.exchange(0)) {
-        if (c == 1) { countLeft = 0; beats = 0; playing = !countIn; if (countIn) { const double b = sigNum * 4.0 / sigDen; countLeft = (int)std::lround(b * 60 / bpm * sr); beats = -b; } }
+        if (c == 1 || c == 4) { const bool in = c == 1 && countIn; countLeft = 0; beats = 0; playing = !in; if (in) { const double b = sigNum * 4.0 / sigDen; countLeft = (int)std::lround(b * 60 / bpm * sr); beats = -b; } }
         else { countLeft = 0; playing = c == 3; }
         playingA = playing || countLeft > 0;
       }
@@ -1219,6 +1222,10 @@ IAudioDriver* LiveEngine::driver() const { return d->drv.get(); }
 void LiveEngine::prepareOffline(double sr, int maxBlock) { closeAudio(); d->reprepare(sr, std::clamp(maxBlock, 16, 8192), true); }
 void LiveEngine::render(const float* const* in, int nIn, float* const* out, int nOut, int frames) { d->render(in, nIn, out, nOut, frames); }
 
+void LiveEngine::letGo() {
+  closeAudio(); setMidiOutDirect(nullptr); if (!d->graph) return;
+  In i; i.kind = In::Panic; i.t = 0; d->evq.push(i); d->render(nullptr, 0, nullptr, 0, std::min(d->maxBlock, 512)); d->drainOut(midiOut);   // one more block, so that the MIDI effects let go too
+}
 void LiveEngine::resendPrograms(const std::string& port) {
   if (d->graph) for (auto& e : d->graph->e) if (const auto& s = *e.g; !e.tail && s.type == StripType::External && s.outPort == d->outs.id(port) && s.outPort >= 0) { In i; i.kind = In::StripCc; i.strip = s.st->id; i.cc = kProgram; i.v = (float)s.st->program; i.t = nowNs(); d->evq.push(i); }
 }

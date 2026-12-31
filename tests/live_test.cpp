@@ -1,5 +1,6 @@
 // Live engine, offline: what comes out is measured. "live_test stress" adds the threaded part alone (for the sanitizers).
 #include <mutex>
+#include <set>
 #include <thread>
 #include <algorithm>
 #include <QCoreApplication>
@@ -281,6 +282,12 @@ static void cutoff(const std::string& tmp) {   // a recording that nobody closed
   Rig r; Rig::node(*r.setA, Node::Patch, "p"); r.go("p"); r.block = 100; r.m(0xFA, 0, 0); for (int i = 0; i < 96; ++i) { r.m(0xF8, 0, 0); r.run(600 / SR); r.m(0xF8, 0, 0, "other"); r.run(600 / SR); } CHECK(std::fabs(r.e.tempo() - 100) < 0.5, "one clock leads: %f", r.e.tempo());
   r.run(1.2); for (int i = 0; i < 96; ++i) { r.m(0xF8, 0, 0, "other"); r.run(1000 / SR); } CHECK(std::fabs(r.e.tempo() - 120) < 0.5, "then the other: %f", r.e.tempo());
 }
+static void leaving() {   // the program ends; a clock starts; several controls are learned
+  for (bool arp : {false, true}) { Rig r; std::vector<std::vector<uint8_t>> out; r.e.midiOut = [&](const std::string&, const uint8_t* b, size_t n) { out.emplace_back(b, b + n); }; auto& x = Rig::strip(Rig::node(*r.setA, Node::Patch, "a"), StripType::External, "xa"); x.midiOut = "synth"; x.midiOutChannel = 3; x.input = -1; if (arp) { Slot f; f.id = "osg.arp"; x.midiFx.push_back(f); }
+    r.go("a"); r.m(0xB0, 64, 127); r.m(0x90, 60, 100); r.run(0.3); std::map<int, int> on; auto count = [&] { for (auto& m : out) if (m[0] == 0x92 && m[2]) on[m[1]] = 1; else if (m[0] == 0x82 || m[0] == 0x92) on[m[1]] = 0; }; count(); out.clear(); r.e.letGo(); count(); for (auto& [k, v] : on) CHECK(!v, "note %d is let go", k); std::set<int> cc; bool off = !on.empty(); for (auto& m : out) { if (m[0] == 0xB2) cc.insert(m[1]); off |= m[0] == 0x82 || (m[0] == 0x92 && !m[2]); } std::string all; for (auto& m : out) for (auto b : m) all += std::to_string(b) + " "; CHECK(off && (arp || (cc.count(64) && cc.count(123))), "the synth outside is let go: %s", all.c_str()); }
+  Rig r; Rig::node(*r.setA, Node::Patch, "a"); r.go("a"); r.e.settings().countIn = true; r.e.changed(); r.m(0xFA, 0, 0); r.run(0.1); CHECK(r.e.playing() && r.e.beats() > 0, "no count-in for a clock from outside: %f", r.e.beats()); r.e.perform(Action::Stop); r.run(0.01); r.e.perform(Action::Play); r.run(0.1); CHECK(r.e.beats() < 0, "but for our own start");
+  int n = 0, last = -1; auto learn = [&] { r.e.learn([&](const Assignment& a, const MidiIn&) { ++n; last = a.number; }); }; learn(); r.m(0xB0, 64, 127); r.run(0.01); CHECK(n == 1 && last == 64, "learned"); learn(); r.m(0xB0, 64, 0); r.run(0.01); CHECK(n == 1, "coming up is not the next one"); r.m(0xB0, 65, 0); r.run(0.01); CHECK(n == 2 && last == 65, "another one is"); learn(); r.m(0xB0, 65, 127); r.run(0.01); CHECK(n == 3, "the same once more, pressed");
+}
 static void tails() {   // the time limit for the previous patch does not hold for instruments, unless they would never end
   for (int kind : {0, 1}) {
     Rig r; auto& a = Rig::node(*r.setA, Node::Patch, "a"); Rig::node(*r.setA, Node::Patch, "b"); auto& s = Rig::strip(a, StripType::Instrument, "s"); if (kind) { Slot f; f.id = "osg.transpose"; if (!sonora::ProcessorRegistry::create(f.id)) f.id = "osg.arp"; s.midiFx.push_back(f); }
@@ -455,7 +462,7 @@ static void stress() {
 int main(int argc, char** argv) {
   QCoreApplication app(argc, argv); std::setlocale(LC_NUMERIC, "C");
   const auto tmp = std::filesystem::temp_directory_path() / ("openstage-live-" + newUid()); std::filesystem::create_directories(tmp);
-  if (argc < 2) { levels(); routing(); notes(); overrides(); patchChange(); programs(); steps(); reloads(); layers(); edited(); lost(); ahead(); tails(); hosted(); outside(); cutoff(tmp.string()); looptempo(); controls(); clocks(); audioIn(tmp.string()); tunerMute(); alias(); }
+  if (argc < 2) { levels(); routing(); notes(); overrides(); patchChange(); programs(); steps(); reloads(); layers(); edited(); lost(); ahead(); tails(); hosted(); outside(); cutoff(tmp.string()); leaving(); looptempo(); controls(); clocks(); audioIn(tmp.string()); tunerMute(); alias(); }
   stress();
   std::filesystem::remove_all(tmp);
   std::puts(fails ? "live FAILED" : "live ok"); return fails != 0;

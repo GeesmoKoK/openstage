@@ -46,7 +46,9 @@ class MidiFx : public dsp::Base {
     if (at < N_) emit(e); else if (nq_ < (int)std::size(q_)) q_[nq_++] = e;
   }
   void out(const MidiEvent& e) { out(e.frame, e.status, e.d1, e.d2); }
-  void kill(const MidiEvent& e) { nq_ = 0; std::memset(to_, 255, sizeof to_); std::memset(thru_, 0, sizeof thru_); out(e); }
+  void kill(const MidiEvent& e) {   // not every instrument outside obeys these two: releases that were due later go first
+    const int n = std::exchange(nq_, 0); for (int k = 0; k < n; ++k) if ((q_[k].st & 0xF0) == 0x80) out(e.frame, q_[k].st, q_[k].d1, 0);
+    std::memset(to_, 255, sizeof to_); std::memset(thru_, 0, sizeof thru_); out(e); }
   // Does this note message go on as it is? A release does when its key did, whatever the switch says by now.
   bool through(const MidiEvent& e, bool open) { bool& f = thru_[e.status & 15][e.d1 & 127]; if (isOn(e)) { f |= open; return open; } return std::exchange(f, false) || open; }
   float rnd() { rng_ = rng_ * 1664525u + 1013904223u; return (float)(rng_ >> 8) / 16777216.f; }
