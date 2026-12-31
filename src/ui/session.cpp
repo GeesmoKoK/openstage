@@ -61,13 +61,13 @@ void Session::adopt(std::unique_ptr<ConcertDoc> d, bool asSaved) {
   std::function<void(Node&)> rest = [&](Node& n) { for (auto& c : n.layout.controls) if (c.type == ControlType::PitchWheel) engine.setControl(c.uid, .5f); for (auto& k : n.children) rest(*k); }; rest(root());   // a bend wheel rests in the middle
   emit fileChanged(); emit changed(); emit selectionChanged(); emit liveChanged();
 }
-void Session::create(const QString& name) { if (autosaved_) discardRecovery(); adopt(makeTemplate(name), true); }
+void Session::create(const QString& name) { if (!autosaved_.isEmpty()) discardRecovery(); adopt(makeTemplate(name), true); }
 bool Session::open(const QString& p, QString* error) {
   std::string err;
   auto d = readConcert(p.toStdString(), &err);
   if (!d || !d->root) { if (error) *error = err.empty() ? tr("The concert could not be read.") : q(err); return false; }
   d->path = p.toStdString();
-  if (autosaved_) discardRecovery();
+  if (!autosaved_.isEmpty()) discardRecovery();
   adopt(std::move(d), true); addRecent(p);
   return true;
 }
@@ -81,7 +81,7 @@ bool Session::save(const QString& to, QString* error) {
   if (!writeConcert(*doc_, p.toStdString(), &err)) { if (error) *error = err.empty() ? tr("The concert could not be written.") : q(err); return false; }
   doc_->path = p.toStdString(); savedDepth_ = int(undo_.size()); engine.takeMoved(); moved_ = false;
   if (!undo_.empty()) undo_.back().key.clear();         // later edits start a new step
-  addRecent(p); if (autosaved_) discardRecovery();
+  addRecent(p); if (!autosaved_.isEmpty()) discardRecovery();
   emit fileChanged(); emit tweaked();
   return true;
 }
@@ -96,16 +96,27 @@ void Session::addRecent(const QString& p) {
   auto r = recent(); r.removeAll(full); r.prepend(full);
   QSettings().setValue("recent", QStringList(r.mid(0, 12)));
 }
-static QString autosavePath() { return dataDir("autosave") + "/session.concert"; }
+// Each run writes to a file of its own: a concert kept from an earlier run stays until it is brought back or thrown away.
+static QString kept(int i) { return dataDir("autosave") + (i ? QString("/session-%1.concert").arg(i) : QString("/session.concert")); }
+static QString keptKey(const QString& file) { return "autosave/" + QFileInfo(file).completeBaseName(); }
+QString Session::assignHardware(const QString& id, const Assignment& a) {
+  QString also; for (auto& c : layout().controls) if (q(c.uid) != id && a.type != Assignment::Note && c.hw.type == a.type && c.hw.number == a.number && c.hw.channel == a.channel && c.hw.device == a.device) also = q(c.name);
+  edit(tr("Learn hardware"), [&] { if (auto* c = control(id)) { const auto old = c->hw; c->hw = a; c->hw.thruAuto = old.thruAuto; c->hw.feedbackPort = old.feedbackPort; if (c->type == ControlType::Keyboard) { c->hw.type = Assignment::Note; c->hw.number = 0; } } });
+  return also;
+}
 void Session::autosave() {
   if (!dirty()) return;
   captureAll();
+  QString to = autosaved_; for (int i = 0; to.isEmpty(); ++i) if (!QFileInfo::exists(kept(i))) to = kept(i);
   std::string err;
-  if (writeConcert(*doc_, autosavePath().toStdString(), &err)) { QSettings().setValue("autosave/original", path()); autosaved_ = true; }
+  if (writeConcert(*doc_, to.toStdString(), &err)) { QSettings().setValue(keptKey(to), path()); autosaved_ = to; }
 }
 std::optional<Session::Recovery> Session::recoverable() const {
-  if (autosaved_ || !QFileInfo::exists(autosavePath())) return {};
-  return Recovery{autosavePath(), QSettings().value("autosave/original").toString()};
+  if (!autosaved_.isEmpty()) return {};
+  for (auto& f : QDir(dataDir("autosave")).entryInfoList({"session*.concert"}, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot, QDir::Time)) {
+    QSettings s; return Recovery{f.filePath(), s.value(keptKey(f.filePath()), s.value("autosave/original")).toString()};
+  }
+  return {};
 }
 bool Session::recover(QString* error) {
   const auto r = recoverable();
@@ -113,13 +124,14 @@ bool Session::recover(QString* error) {
   auto d = r ? readConcert(r->file.toStdString(), &err) : nullptr;
   if (!d || !d->root) { if (error) *error = q(err); return false; }
   d->path = r->original.toStdString();
-  adopt(std::move(d), false); autosaved_ = true;
+  adopt(std::move(d), false); autosaved_ = r->file;
   return true;
 }
-void Session::discardRecovery() {
-  const QFileInfo f(autosavePath());
+void Session::discardRecovery() {   // this run's own file, else the one that recoverable() offers
+  const auto r = recoverable(); const QFileInfo f(r ? r->file : autosaved_);
+  if (!r && autosaved_.isEmpty()) return;
   if (f.isDir()) QDir(f.filePath()).removeRecursively(); else if (f.exists()) QFile::remove(f.filePath());
-  autosaved_ = false;
+  QSettings().remove(keptKey(f.filePath())); autosaved_.clear();
 }
 
 // ---------------------------------------------------------------- undo
@@ -374,15 +386,15 @@ QString Session::missing(const QStringList& inputs) {
 QStringList Session::midiOutputs() const { return outputs_; }
 void Session::loadSettings() {
   QSettings s; auto& e = engine.settings(); e.programBase = counting().programs; e.reload = s.value("midi/reload", false).toBool(); engine.setMidiClockIn(s.value("midi/clockIn", true).toBool());
-  e.onPatch = OnPatch(s.value("live/onPatch", int(OnPatch::Keep)).toInt()); e.hwMove = HwMove(s.value("live/hwMove", int(HwMove::Jump)).toInt());
+  e.onPatch = OnPatch(s.value("live/onPatch", int(OnPatch::Reset)).toInt()); if (e.onPatch == OnPatch::Setting) e.onPatch = OnPatch::Reset; e.hwMove = HwMove(s.value("live/hwMove", int(HwMove::Jump)).toInt());
   e.silencePreviousSec = s.value("live/silence", 8.0).toDouble(); e.tuningCents = s.value("live/tuning", 0.0).toDouble();
-  e.countIn = s.value("record/countIn", false).toBool(); e.recordBits = s.value("record/bits", 24).toInt();
+  e.countIn = s.value("record/countIn", false).toBool(); e.recordBits = s.value("record/bits", 24).toInt(); e.recordOut = std::clamp(s.value("record/output", 0).toInt(), 0, 31);
   e.recordDir = s.value("record/dir", QStandardPaths::writableLocation(QStandardPaths::MusicLocation) + "/OpenStage").toString().toStdString();
 }
 void Session::storeSettings() {
   QSettings s; auto& e = engine.settings();
   s.setValue("live/onPatch", int(e.onPatch)); s.setValue("live/hwMove", int(e.hwMove)); s.setValue("live/silence", e.silencePreviousSec); s.setValue("live/tuning", e.tuningCents);
-  s.setValue("record/countIn", e.countIn); s.setValue("record/bits", e.recordBits); s.setValue("record/dir", q(e.recordDir));
+  s.setValue("record/countIn", e.countIn); s.setValue("record/bits", e.recordBits); s.setValue("record/output", e.recordOut); s.setValue("record/dir", q(e.recordDir));
 }
 
 // ---------------------------------------------------------------- names

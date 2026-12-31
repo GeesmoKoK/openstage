@@ -57,6 +57,7 @@ class Session : public QObject {
   Node* layoutOwner();                                // level whose layout is on screen
   Layout& layout() { return layoutOwner()->layout; }
   ScreenControl* control(const QString& uid);
+  QString assignHardware(const QString& control, const Assignment&);   // returns the name of another control that hears the same
   // ---- strips ----
   Node* ownerOf(const std::string& strip);
   Slot* slot(const std::string& strip, int index);    // -1 instrument, 0.. audio FX, 100.. MIDI FX
@@ -116,7 +117,8 @@ class Session : public QObject {
   QTimer tick_, auto_, ports_;
   std::unique_ptr<sonora::IMidiDriver> midi_;
   QStringList inputs_, outputs_;
-  QStringList nodes_; int askedIn_ = 0, askedOut_ = 0; bool channelsLook_ = true, moved_ = false, autosaved_ = false, audioWanted_ = false; QString audioProblem_; qint64 audioRetry_ = 0;
+  QStringList nodes_; int askedIn_ = 0, askedOut_ = 0; bool channelsLook_ = true, moved_ = false, audioWanted_ = false; QString autosaved_;   // file of this run, empty = none
+  QString audioProblem_; qint64 audioRetry_ = 0;
   void watchAudio();
 };
 

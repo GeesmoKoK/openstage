@@ -142,14 +142,15 @@ class NameTag : public QAbstractButton {   // foot of a strip: select, rename wi
   void paintEvent(QPaintEvent*) override {
     QPainter p(this); auto* s = findStrip(s_.root(), uid_); if (!s) return;
     const bool sel = s_.strip() == s; const QColor c = swatch(s->color); p.fillRect(rect(), sel ? c : QColor(c.red(), c.green(), c.blue(), 70)); if (hasFocus()) { p.setPen(accent); p.drawRect(rect().adjusted(0, 0, -1, -1)); }
-    auto f = font(); f.setPixelSize(11); f.setBold(sel); p.setFont(f); p.setPen(sel ? line : theme::text); p.drawText(rect().adjusted(4, 0, -4, 0), Qt::AlignCenter, QFontMetrics(f).elidedText(q(s->name), Qt::ElideRight, width() - 8));
+    auto f = font(); f.setPixelSize(11); f.setBold(sel); p.setFont(f); p.setPen(sel ? line : theme::text); p.drawText(rect().adjusted(4, 0, -4, 0), Qt::AlignCenter, QFontMetrics(f).elidedText(q(s->name), Qt::ElideRight, width() - (tuned ? 26 : 8)));
+    if (tuned) { p.setRenderHint(QPainter::Antialiasing); p.setPen(QPen(sel ? line : accent, 1.5)); QPainterPath f(QPointF(5, 5)); f.lineTo(5, 10); f.cubicTo(5, 14, 11, 14, 11, 10); f.lineTo(11, 5); f.moveTo(8, 13); f.lineTo(8, 19); p.drawPath(f); }   // a fork: the tuner hears this one
   }
   void mousePressEvent(QMouseEvent* e) override { press_ = e->pos(); s_.selectStrip(uid_); }
   void mouseDoubleClickEvent(QMouseEvent*) override { rename(); }
   void keyPressEvent(QKeyEvent* e) override { if (e->key() == Qt::Key_F2) rename(); else if (e->key() == Qt::Key_Return || e->key() == Qt::Key_Space) s_.selectStrip(uid_); else if (e->key() == Qt::Key_Left || e->key() == Qt::Key_Right) beside(e->key() == Qt::Key_Right ? 1 : -1); else QAbstractButton::keyPressEvent(e); }
   void mouseMoveEvent(QMouseEvent* e) override { if (!(e->buttons() & Qt::LeftButton) || (e->pos() - press_).manhattanLength() < 10) return; auto* d = new QDrag(this); auto* m = new QMimeData; m->setData(kStripMime, QByteArray::fromStdString(uid_)); d->setMimeData(m); d->setPixmap(grab()); d->exec(Qt::MoveAction); }
  public:
-  std::function<void(int)> beside;
+  bool tuned = false; std::function<void(int)> beside;
  private:
   Session& s_; std::string uid_; QPoint press_;
 };
@@ -300,7 +301,7 @@ void StripsView::soloMarks() {   // the mute buttons of what a solo silences bli
   for (auto& l : live_) { const auto* s = any ? findStrip(s_.root(), l.uid) : nullptr; l.silenced = s && !s->solo && s->type < StripType::Aux; const bool now = l.silenced && lit;
     if (l.mute->property("silenced").toBool() != now) { l.mute->setProperty("silenced", now); l.mute->style()->unpolish(l.mute); l.mute->style()->polish(l.mute); } l.mute->setToolTip(l.silenced ? tr("Mute (silent now: another strip is on solo)") : tr("Mute")); }
 }
-void StripsView::meters() { if (!isVisible()) return; soloMarks(); for (auto& l : live_) { float p[2] = {}; const auto* s = findStrip(s_.root(), l.uid); if (s && s->type == StripType::Master) s_.engine.masterMeter(p); else s_.engine.stripMeter(l.uid, p); l.meter->set(p[0], p[1]); if (const float t = std::max(p[0], p[1]); t > tops_[l.uid]) { tops_[l.uid] = t; l.top->setText(dbText(t)); } } }
+void StripsView::meters() { if (!isVisible()) return; soloMarks(); const auto fork = s_.engine.tunedStrip(); for (auto& l : live_) if (auto* n = static_cast<NameTag*>(l.name); n->tuned != (l.uid == fork)) { n->tuned = !n->tuned; n->setAccessibleDescription(n->tuned ? tr("The tuner hears this strip") : QString()); n->update(); } for (auto& l : live_) { float p[2] = {}; const auto* s = findStrip(s_.root(), l.uid); if (s && s->type == StripType::Master) s_.engine.masterMeter(p); else s_.engine.stripMeter(l.uid, p); l.meter->set(p[0], p[1]); if (const float t = std::max(p[0], p[1]); t > tops_[l.uid]) { tops_[l.uid] = t; l.top->setText(dbText(t)); } } }
 
 void StripsView::addStrips(StripType t, int count, bool alias) {
   std::string first, shared; if (alias && s_.strip() && s_.strip()->type == StripType::Instrument) shared = s_.strip()->aliasOf.empty() ? s_.strip()->uid : s_.strip()->aliasOf;

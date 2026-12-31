@@ -21,8 +21,8 @@ inline float gainToPos(float g) { return std::min(1.f, std::sqrt(std::max(0.f, g
 struct MidiIn { std::string port; uint8_t status = 0, d1 = 0, d2 = 0; };
 struct ControlValue { std::string control; float value; };   // normalized 0..1, hardware side
 struct LiveSettings {
-  OnPatch onPatch = OnPatch::Keep; HwMove hwMove = HwMove::Jump;
-  double silencePreviousSec = 8; double tuningCents = 0; bool countIn = false; std::string recordDir; int recordBits = 24;
+  OnPatch onPatch = OnPatch::Reset; HwMove hwMove = HwMove::Jump;
+  double silencePreviousSec = 8; double tuningCents = 0; bool countIn = false; std::string recordDir; int recordBits = 24, recordOut = 0 /* pair of outputs, 0 = 1 and 2 */;
   bool reload = false;               // the program change of the present patch brings it back as saved
   int programBase = 1;               // how the first program is written
 };
@@ -77,6 +77,7 @@ class LiveEngine {
   bool metronomeOn() const; bool masterMute() const; bool recording() const; std::string recordFile() const; std::string lastError() const;
   bool compareOn() const; float cpu() const; void masterMeter(float peak[2]) const;
   void setTuner(bool on, int input = -1);   // -1 = the first audio strip of the patch. What it hears is silent meanwhile.
+  std::string tunedStrip() const;           // what the tuner hears, "" = nothing
   bool tunerOn() const; TunerReading tuner() const;
   PlaybackInfo playback(const std::string& strip, int slot) const;
   // Call about 30 times a second: delivers learn, midiOut, patch changes from MIDI, controls that moved.

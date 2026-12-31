@@ -225,8 +225,7 @@ void MainWindow::learn(bool on) {
 void MainWindow::armLearn() {
   s_.engine.learn([this](const Assignment& a, const MidiIn&) {
     if (!stage->learning()) return;
-    if (!s_.controls().isEmpty()) { const auto id = s_.controls().last(); QString also; for (auto& c : s_.layout().controls) if (q(c.uid) != id && a.type != Assignment::Note && c.hw.type == a.type && c.hw.number == a.number && c.hw.channel == a.channel && c.hw.device == a.device) also = q(c.name);
-      s_.edit(tr("Learn hardware"), [&] { if (auto* c = s_.control(id)) { const auto old = c->hw; c->hw = a; c->hw.thruAuto = old.thruAuto; c->hw.feedbackPort = old.feedbackPort; if (c->type == ControlType::Keyboard) { c->hw.type = Assignment::Note; c->hw.number = 0; } } }); help_->setText(also.isEmpty() ? tr("Learned. Pick the next control, or press Learn again to stop.") : tr("Learned. %1 listens to the same thing.").arg(also)); }
+    if (!s_.controls().isEmpty()) { const auto also = s_.assignHardware(s_.controls().last(), a); help_->setText(also.isEmpty() ? tr("Learned. Pick the next control, or press Learn again to stop.") : tr("Learned. %1 listens to the same thing.").arg(also)); }
     QTimer::singleShot(400, this, [this] { if (stage->learning()) armLearn(); });    // the rest of the same movement is let go
   });
 }
@@ -269,7 +268,7 @@ void MainWindow::guard(std::function<void()> then) {
   connect(m, &QMessageBox::finished, this, [this, then](int r) { if (r == QMessageBox::Save) save(false, then); else if (r == QMessageBox::Discard) then(); }); m->open();
 }
 void MainWindow::closeEvent(QCloseEvent* e) {
-  if (!sure_ && s_.dirty()) { e->ignore(); guard([this] { sure_ = true; close(); }); return; } s_.discardRecovery(); for (auto& p : plugins_) if (p) p->close(); e->accept();
+  if (!sure_ && s_.dirty()) { e->ignore(); guard([this] { sure_ = true; close(); }); return; } if (!s_.recoverable()) s_.discardRecovery(); for (auto& p : plugins_) if (p) p->close(); e->accept();
 }
 void MainWindow::newDialog() {
   auto* d = new QDialog(this); d->setObjectName("newDialog"); d->setAttribute(Qt::WA_DeleteOnClose); d->setWindowTitle(tr("New concert")); d->resize(560, 330); auto* v = new QVBoxLayout(d); auto* h = new QHBoxLayout; auto* l = new QListWidget; l->setMaximumWidth(190); l->addItems(templateNames()); l->setAccessibleName(tr("Templates")); auto* pic = new QLabel; pic->setAlignment(Qt::AlignCenter); auto* text = new QLabel; text->setWordWrap(true); auto* r = new QVBoxLayout; r->addWidget(pic, 1); r->addWidget(text); h->addWidget(l); h->addLayout(r, 1); v->addLayout(h, 1); auto* b = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel); b->button(QDialogButtonBox::Ok)->setText(tr("Create")); v->addWidget(b);

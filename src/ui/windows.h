@@ -36,11 +36,11 @@ class AssignmentTable : public QWidget {
   Q_OBJECT
  public:
   explicit AssignmentTable(Session&, QWidget* parent = nullptr);
-  QTableWidget* table;
+  QTableWidget* table; QPushButton* assign;
  protected:
-  void showEvent(QShowEvent*) override;
+  void showEvent(QShowEvent*) override; void hideEvent(QHideEvent*) override;
  private:
-  void fill();
+  void fill(); void removeRow();
   Session& s_; std::vector<std::pair<Assignment, qint64>> rows_; uint64_t seen_ = 0;   // when it last moved
 };
 

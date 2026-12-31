@@ -86,7 +86,7 @@ class Playback : public Base, public dsp::SampleLoadable, public PlaybackApi, pu
     add("Cycle", "", 0, 1, 0, true, 2); add("Cycle Start", "s", 0, 36000, 0); add("Cycle End", "s", 0, 36000, 0);  // both 0 = from the marker before the playhead to the next one
     add("Fade In", "s", 0, 20, 0); add("Fade Out", "s", 0, 20, 0);
     add("Transpose", "st", -24, 24, 0, true, 49); add("Fine", "ct", -100, 100, 0); add("Speed", "%", 25, 200, 100);
-    add("Keep Pitch", "", 0, 1, 1, true, 2); add("Play From", "", 0, 2, 0, true, 3);  // start, where it stopped, current marker
+    add("Keep Pitch", "", 0, 1, 1, true, 2); add("Play From", "", 0, 3, 0, true, 4);  // start, where it stopped, current marker, where the clock is
     add("Group", "", 0, 26, 0, true, 27); add("Volume", "dB", -60, 12, 0);
     add("Next Marker", "", 0, 1, 0, true, 2); add("Previous Marker", "", 0, 1, 0, true, 2); add("Go To Marker", "", 0, 99, 0, true, 100);
     add("Return To Start", "", 0, 1, 0, true, 2); add("Play On Select", "", 0, 1, 0, true, 2);
@@ -189,7 +189,7 @@ class Playback : public Base, public dsp::SampleLoadable, public PlaybackApi, pu
     int at = 0;
     if (pend_) {
       const double due = snapFrames(*f, t);
-      if (due < N) { run(*f, a, 0, at = (int)due, t.bpm); commit(*f); section_ = nullptr; cycle(*f); }
+      if (due < N) { run(*f, a, 0, at = (int)due, t.bpm); bpm_ = t.bpm; clock_ = t.playing ? std::max(0.0, (t.ppq + at * t.bpm / 60 / sr_) * 60 / t.bpm) : -1; commit(*f); section_ = nullptr; cycle(*f); }
     }
     run(*f, a, at, N, t.bpm);
     shown_.store(head(*f)); running_ = on_ && !stopping_;
@@ -272,7 +272,7 @@ class Playback : public Base, public dsp::SampleLoadable, public PlaybackApi, pu
   void commit(const File& f) {
     const int w = pend_; pend_ = 0;
     if (w & 2) { if (on_) stopping_ = true; }
-    if (w & 1) { if (!on_ && pi(FROM) != 1) { double to = start(); if (pi(FROM) == 2) for (auto& m : *mk_) if (m.second * f.rate <= pos_ + 0.5) to = m.second; pos_ = to * f.rate; } if (on_ && !stopping_) { if (w & 4) jumpFade(f); return; } on_ = true; stopping_ = false; gain_ = 0; tsOn_ = false; slow_ = false; Base::setParam(FADE, 0); }
+    if (w & 1) { if (!on_ && pi(FROM) != 1) { double to = start(); if (pi(FROM) == 2) for (auto& m : *mk_) if (m.second * f.rate <= pos_ + 0.5) to = m.second; if (pi(FROM) == 3 && clock_ >= 0) { to += clock_ * speed(bpm_); if (cyc_ && ce_ > cs_ && to * f.rate >= ce_) to = (cs_ + std::fmod(to * f.rate - cs_, ce_ - cs_)) / f.rate; } pos_ = std::min(to * f.rate, (double)f.frames); } if (on_ && !stopping_) { if (w & 4) jumpFade(f); return; } on_ = true; stopping_ = false; gain_ = 0; tsOn_ = false; slow_ = false; Base::setParam(FADE, 0); }
     if (w & 4) { if (on_ && !(w & 1)) jumpFade(f); else { pos_ = std::min(jump_ * f.rate, (double)f.frames); tsOn_ = false; } }
   }
   void jumpFade(const File& f) { oldPos_ = head(f); xf_ = kXf; pos_ = std::min(jump_ * f.rate, (double)f.frames); tsOn_ = false; }
@@ -384,7 +384,7 @@ class Playback : public Base, public dsp::SampleLoadable, public PlaybackApi, pu
   std::unique_ptr<TimeStretcher> ts_; std::vector<float> src_[4];
   // audio thread
   double pos_ = 0, oldPos_ = 0, jump_ = 0, ahead_ = 0, lastSample_ = -1; int xf_ = 0, pend_ = 0 /* 1 play 2 stop 4 jump */, keys_ = 0;
-  const Markers *mk_ = nullptr, *section_ = nullptr; double cs_ = 0, ce_ = 0; bool cyc_ = false, slow_ = false;  // cycle: from, to in frames; slow: coming back from a fade
+  const Markers *mk_ = nullptr, *section_ = nullptr; double cs_ = 0, ce_ = 0; double clock_ = -1, bpm_ = 120; bool cyc_ = false, slow_ = false;  // cycle: from, to in frames; slow: coming back from a fade
   bool on_ = false, stopping_ = false, wasPlaying_ = false, tsOn_ = false; float gain_ = 0;
 };
 }  // namespace

@@ -45,7 +45,7 @@ QStringList valueNames(const std::string& id, const std::string& param) {
     {"sonora.rotary/Speed", "Stopped|Slow|Fast"}, {"sonora.piano/Type", "Piano|Electric"}, {"sonora.autotune/Key", "C|C#|D|D#|E|F|F#|G|G#|A|A#|B"}, {"sonora.autotune/Scale", "Chromatic|Major|Minor|Harmonic minor|Major pentatonic|Minor pentatonic|Dorian|Mixolydian|Blues|Own notes"},
     {"sonora.vocoder/Carrier", "Saw inside|Side chain|Noise"}, {"sonora.synth/Arp Mode", "Up|Down|Up and down|Random|As played"}, {"sonora.organ/Perc Harmonic", "2nd|3rd"}, {"sonora.organ/Perc Decay", "Fast|Slow"}, {"sonora.filter/Mode", "Low 12|Low 24|High 12|High 24|Band|Notch|Peak|All-pass|Ladder"},
     {"sonora.testtone/Waveform", "Sine|Square|Saw|Triangle|Sweep|White|Pink|Brown|Impulse|Silence"}, {"sonora.noisegen/Color", "White|Pink|Brown|Blue"}, {"sonora.metronome/Sound", "Click|Wood|Hat|Beep"}, {"sonora.spectrum/Channel", "Mid|Left|Right|Side"},
-    {"osg.playback/Snap", "Off|Beat|Bar|Cycle|Marker"}, {"osg.playback/Play From", "Start|Where it stopped|Current marker"}, {"osg.playback/Keys", "Off|Any key plays|Keys pick markers"}, {"osg.loopback/Mode", "Overdub|Replace"}, {"osg.loopback/On Select", "Nothing|Clear|Play|Record|Clear and record"}, {"osg.loopback/On Clock Start", "Nothing|Clear|Play|Record|Clear and record"}, {"osg.loopback/Play From", "Start|Where it stopped"},
+    {"osg.playback/Snap", "Off|Beat|Bar|Cycle|Marker"}, {"osg.playback/Play From", "Start|Where it stopped|Current marker|With the clock"}, {"osg.playback/Keys", "Off|Any key plays|Keys pick markers"}, {"osg.loopback/Mode", "Overdub|Replace"}, {"osg.loopback/On Select", "Nothing|Clear|Play|Record|Clear and record"}, {"osg.loopback/On Clock Start", "Nothing|Clear|Play|Record|Clear and record"}, {"osg.loopback/Play From", "Start|Where it stopped"},
     {"osg.random/Event", "Velocity|Note|Timing|Pitch bend|Aftertouch|Controller"}, {"osg.random/Direction", "Both|Up|Down"}, {"osg.arp/Order", "Up|Down|Up and down|Down and up|Outside in|Random|As played|Chord"}, {"osg.velocity/Mode", "Compress|Add and scale|Range"}, {"osg.chord/Mode", "One chord|A chord per key"}, {"osg.arp/Start On", "The key|The next step"}, {"osg.arp/Latch Mode", "Start anew|Transpose|Add"}, {"osg.transpose/Root", "C|C#|D|D#|E|F|F#|G|G#|A|A#|B"}};
   const char* n = v.value(key); return n ? t(n) : QStringList();
 }
@@ -252,6 +252,11 @@ void PluginWindow::build() {
     if (ps.empty()) continue;
     auto* box = new QGroupBox(name); auto* g = new QGridLayout(box); g->setSpacing(6); g->setContentsMargins(6, 10, 6, 4); const bool bars = name == "Drawbar"; const int per = bars ? 9 : many ? 6 : 8; int k = 0;
     for (auto& p : ps) { const QString full = QString::fromUtf8(p.name); g->addWidget(paramWidget(p, name == tr("Main") || name == tr("Transport") ? full : full.mid(name.size() + 1), bars), k / per, k % per); ++k; }
+    if (id_ == "osg.playback" && name == tr("Transport")) for (const bool metro : {false, true}) {   // the program's own, at hand where a song is started
+      auto* b = new QPushButton(metro ? tr("Metronome") : tr("Count in")); b->setObjectName(metro ? "pbMetronome" : "pbCountIn"); b->setCheckable(true); g->addWidget(b, k / per, k % per); ++k;
+      connect(b, &QPushButton::clicked, this, [this, metro](bool on) { if (metro) { if (s_.engine.metronomeOn() != on) s_.engine.perform(Action::Metronome); } else { s_.engine.settings().countIn = on; s_.storeSettings(); } });
+      live_.push_back([this, b, metro] { b->setChecked(metro ? s_.engine.metronomeOn() : s_.engine.settings().countIn); });
+    }
     g->setColumnStretch(per, 1); const bool wide = int(ps.size()) > per || !many; flow->addWidget(box, row, col, 1, wide && many ? 2 : 1); if (many && !wide && col == 0) col = 1; else { col = 0; ++row; }
   }
   bv->addLayout(flow); bv->addStretch(); auto* sc = new QScrollArea; sc->setWidget(body); sc->setWidgetResizable(true); v->addWidget(sc, 1);

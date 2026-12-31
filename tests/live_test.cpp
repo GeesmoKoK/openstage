@@ -299,6 +299,8 @@ static void controls() {
   std::vector<std::string> moved; r.e.onControl = [&](const ControlValue& c) { moved.push_back(c.control); }; r.e.poll(); CHECK(moved == std::vector<std::string>{"knob"}, "onControl"); r.e.poll(); CHECK(moved.size() == 1, "once");
   // on patch change
   Mapping w; w.strip = "z"; w.onPatch = OnPatch::Reset; w.saved = 0.5f; w.hasSaved = true; b.mappings["knob"] = {w}; r.e.changed(); r.e.selectPatch("b"); CHECK(r.e.controlText("knob") == "-6.1 dB", "reset to saved %s", r.e.controlText("knob").c_str());
+  b.mappings["knob"][0].onPatch = OnPatch::Setting; b.mappings["knob"][0].hasSaved = false; r.e.selectPatch("a"); r.e.changed(); r.e.selectPatch("b"); const auto asSaved = r.e.controlText("knob"); r.e.setControl("knob", 1); CHECK(r.e.controlText("knob") != asSaved, "moved"); r.e.selectPatch("a"); r.e.selectPatch("b"); CHECK(r.e.controlText("knob") == asSaved, "back by default: %s, not %s", asSaved.c_str(), r.e.controlText("knob").c_str());
+  b.mappings["knob"][0].hasSaved = true;
   b.mappings["knob"][0].onPatch = OnPatch::Keep; r.e.selectPatch("a"); r.e.changed(); r.e.selectPatch("b"); r.e.setControl("knob", 1); r.e.selectPatch("a"); r.e.selectPatch("b"); CHECK(r.e.controlText("knob") == "6.0 dB", "keep");
   b.mappings["knob"][0].onPatch = OnPatch::MatchHardware; r.e.selectPatch("a"); r.m(0xB0, 20, 0); r.run(0.01); r.e.selectPatch("b"); CHECK(r.e.controlText("knob") == "-inf dB", "match hardware %s", r.e.controlText("knob").c_str());
   r.e.setControl("knob", 0.25f); r.e.saveControls(); CHECK(b.mappings["knob"][0].saved == 0.25f, "saved %f", b.mappings["knob"][0].saved); r.e.setControl("knob", 1); r.e.resetControl("knob"); CHECK(std::fabs(r.e.controlValue("knob") - 0.25f) < 1e-3, "reset"); r.e.selectPatch("a");
@@ -350,6 +352,7 @@ static void audioIn(const std::string& tmp) {
   Rig r; auto& p = Rig::node(*r.setA, Node::Patch, "p"); auto& s = Rig::strip(p, StripType::Audio, "s"); r.go("p"); r.inHz = 300; r.inAmp = 0.05f; r.run(0.2); CHECK(std::fabs(r.amp(300) - 0.05) < 0.002, "through");
   r.e.settings().recordDir = tmp; r.e.perform(Action::Record); CHECK(r.e.recording(), "%s", r.e.lastError().c_str()); r.run(0.5); r.e.perform(Action::Record, 0); std::vector<std::vector<float>> w; int sr = 0;
   CHECK(sonora::readWholeFile(r.e.recordFile(), w, sr) && sr == 48000 && w.size() == 2 && w[0].size() == 24000, "%zu", w.empty() ? 0 : w[0].size()); if (w.size() == 2) { double e = 0; for (size_t i = 0; i < w[0].size(); ++i) e = std::max(e, (double)std::fabs(w[0][i] - r.o[0][r.o[0].size() - 24000 + i])); CHECK(e < 1e-5, "file = output: %g", e); }
+  r.e.settings().recordOut = 1; r.e.changed(); r.run(0.1); r.e.perform(Action::Record); r.run(0.5); r.e.perform(Action::Record, 0); CHECK(sonora::readWholeFile(r.e.recordFile(), w, sr) && w.size() == 2, "second pair"); if (w.size() == 2) { float top = 0; for (float x : w[0]) top = std::max(top, std::fabs(x)); CHECK(top == 0, "outputs 3 and 4 are silent here: %g", top); } r.e.settings().recordOut = 0; r.e.changed();
   r.inAmp = 0.9f; r.run(1.5); CHECK(r.e.feedbackMuted("s") && r.amp(300) < 1e-3, "feedback closes the strip"); r.inAmp = 0; r.run(2.5); CHECK(!r.e.feedbackMuted("s"), "and opens again"); s.feedbackProtection = false; r.inAmp = 0.9f; r.e.changed(); r.run(1.5); CHECK(r.amp(300) > 0.8, "off");
   r.inAmp = 0;
 }

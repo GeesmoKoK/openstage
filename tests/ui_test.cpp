@@ -235,6 +235,16 @@ static void round11() {
   s.selectStrip(b); wait(); CHECK(tag(b)); if (!tag(b)) return; key(tag(b), Qt::Key_Left); CHECK(s.strip()->uid == a); wait(); key(tag(a), Qt::Key_Right); CHECK(s.strip()->uid == b); key(tag(b), Qt::Key_Right); CHECK(s.strip()->uid == b);
   wait(150); QCheckBox* on = nullptr; CHECK(until([&] { on = nullptr; for (auto* c : r.w.inspector->findChildren<QCheckBox*>()) if (c->objectName().contains(q(b)) && c->accessibleName() == "Plays") on = c; return on != nullptr; })); if (on) { CHECK(on->isChecked()); on->setChecked(false); CHECK(findStrip(s.root(), b)->layerBypass); }
 }
+static void round12() {
+  { Session a; a.create("Bare Stage"); a.edit("n", [&] { a.root().name = "Kept"; }); a.autosave(); const auto f = a.recoverable(); CHECK(!f);
+    Session b; const auto k = b.recoverable(); CHECK(k); b.create("Bare Stage"); b.edit("n", [&] { b.root().name = "Other"; }); b.autosave(); b.discardRecovery();   // "Later", then work and a normal end
+    Session c; QString e; CHECK(c.recoverable() && c.recover(&e) && c.root().name == "Kept"); c.discardRecovery(); CHECK(!Session().recoverable()); }
+  Rig r; r.act("modeLayout"); layout::add(r.s, {defaultControl(ControlType::Knob)}, {700, 500}); wait(); const QString knob = r.s.controls().value(0); r.s.edit("hw", [&] { auto& h = r.s.control(knob)->hw; h.type = Assignment::Cc; h.number = 21; }); r.act("modeEdit"); r.act("showMappings"); wait();
+  auto* t = r.w.findChild<AssignmentTable*>(); CHECK(t && t->isVisible()); if (!t) return; auto row = [&] { for (int i = 0; i < t->table->rowCount(); ++i) if (t->table->item(i, 1)->data(Qt::UserRole).toString() == knob) return i; return -1; }; CHECK(row() >= 0);
+  t->table->selectRow(row()); t->assign->setChecked(true); midi(r.s, 0xB0, 33, 50); CHECK(until([&] { return r.s.control(knob)->hw.number == 33; })); CHECK(!t->assign->isChecked()); wait();
+  t->table->selectRow(row()); t->findChild<QPushButton*>("unassign")->click(); CHECK(r.s.control(knob)->hw.type == Assignment::None);
+  r.act("showWorkspace"); r.act("audioStrip"); wait(); const auto mic = r.s.strip()->uid; CHECK(until([&] { return r.s.engine.tunedStrip() == mic; })); CHECK(until([&] { auto* n = r.w.strips->column(mic)->findChild<QAbstractButton*>("nameTag"); return n && !n->accessibleDescription().isEmpty(); }));
+}
 static void stage() {
   Rig r("Keyboard Rig", true); auto* st = r.w.stage; r.act("modePerform"); CHECK(!r.w.patches->isVisible() && st->isVisible()); const auto kid = r.ctl(ControlType::Keyboard)->uid; const QRectF k = st->screenRect(q(kid)); const QPointF p(k.center().x(), k.bottom() - 8);
   mouse(st, QEvent::MouseButtonPress, p); CHECK(until([&] { return !r.s.engine.heldNotes(kid).empty(); })); float pk[2] = {}; CHECK(until([&] { r.s.engine.masterMeter(pk); return pk[0] > .001f; })); mouse(st, QEvent::MouseButtonRelease, p); CHECK(until([&] { return r.s.engine.heldNotes(kid).empty(); }));
@@ -267,7 +277,7 @@ static void windows() {
   std::map<QString, QString> used; for (auto* a : r.w.shortcuts->actions()) for (auto& k : a->shortcuts()) { auto& o = used[k.toString()]; if (!o.isEmpty()) { ++fails; std::printf("same key: %s %s\n", qPrintable(o), qPrintable(a->objectName())); } o = a->objectName(); } auto* np = r.w.action("newPatch"); CHECK(r.w.shortcuts->assign(np, QKeySequence("Ctrl+J")) && np->shortcut() == QKeySequence("Ctrl+J"));
 }
 int main(int argc, char** argv) {
-  static const std::vector<std::pair<const char*, void (*)()>> groups{{"patches", patchList}, {"round1", round1}, {"round2", round2}, {"round3", round3}, {"round4", round4}, {"round5", round5}, {"round6", round6}, {"round7", round7}, {"round8", round8}, {"round9", round9}, {"round10", round10}, {"round11", round11}, {"stage", stage}, {"layout", layoutMode}, {"strips", strips}, {"inspectors", inspectors}, {"files", files}, {"windows", windows}};
+  static const std::vector<std::pair<const char*, void (*)()>> groups{{"patches", patchList}, {"round1", round1}, {"round2", round2}, {"round3", round3}, {"round4", round4}, {"round5", round5}, {"round6", round6}, {"round7", round7}, {"round8", round8}, {"round9", round9}, {"round10", round10}, {"round11", round11}, {"round12", round12}, {"stage", stage}, {"layout", layoutMode}, {"strips", strips}, {"inspectors", inspectors}, {"files", files}, {"windows", windows}};
   qputenv("QT_QPA_PLATFORM", "offscreen"); QTemporaryDir home; for (auto [k, v] : {std::pair{"XDG_CONFIG_HOME", "/c"}, {"XDG_DATA_HOME", "/d"}}) { QDir().mkpath(home.path() + v); qputenv(k, (home.path() + v).toUtf8()); }
   QApplication app(argc, argv); app.setOrganizationName("OpenStage"); app.setApplicationName(argc > 1 ? QString("OpenStage test ") + argv[1] : QString("OpenStage"));   // the XDG folders above count on Linux only; elsewhere the groups would share settings and recovery
   QSettings::setDefaultFormat(QSettings::IniFormat); if (argc > 1) QSettings().clear(); app.setQuitOnLastWindowClosed(false);

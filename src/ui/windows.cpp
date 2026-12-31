@@ -88,7 +88,13 @@ bool MidiMonitor::exportTo(const QString& file) const {
 
 // ---------------------------------------------------------------- assignments and mappings
 AssignmentTable::AssignmentTable(Session& s, QWidget* parent) : QWidget(parent), s_(s) {
-  auto* v = new QVBoxLayout(this); v->setContentsMargins(0, 0, 0, 0); table = new QTableWidget(0, 5); v->addWidget(table); setWhatsThis(tr("Every control with the hardware that moves it and what it does here. Click a row to change its mapping below."));
+  auto* v = new QVBoxLayout(this); v->setContentsMargins(0, 0, 0, 0); table = new QTableWidget(0, 5); auto* bar = new QHBoxLayout; bar->setContentsMargins(8, 6, 8, 6); assign = new QPushButton(tr("Assign")); assign->setCheckable(true); assign->setObjectName("assign"); assign->setWhatsThis(tr("Then move the hardware for the chosen row.")); auto* gone = new QPushButton(tr("Remove")); gone->setObjectName("unassign"); gone->setWhatsThis(tr("Removes the mapping of the chosen row, or its hardware when it has no mapping.")); bar->addWidget(assign); bar->addWidget(gone); bar->addStretch(); v->addLayout(bar); v->addWidget(table);
+  auto* del = new QAction(this); del->setShortcuts({QKeySequence(Qt::Key_Delete), QKeySequence(Qt::Key_Backspace)}); del->setShortcutContext(Qt::WidgetWithChildrenShortcut); table->addAction(del); connect(del, &QAction::triggered, this, &AssignmentTable::removeRow); connect(gone, &QPushButton::clicked, this, &AssignmentTable::removeRow);
+  connect(assign, &QPushButton::toggled, this, [this](bool on) {
+    auto* i = table->item(table->currentRow(), 1); if (!on || !i) { if (on) assign->setChecked(false); s_.engine.learn(nullptr); return; }
+    s_.engine.learn([this, id = i->data(Qt::UserRole).toString()](const Assignment& a, const MidiIn&) { if (!assign->isChecked()) return; assign->setChecked(false); s_.assignHardware(id, a); });
+  });
+  setWhatsThis(tr("Every control with the hardware that moves it and what it does here. Click a row to change its mapping below."));
   table->setHorizontalHeaderLabels({"", tr("Hardware"), tr("Control"), tr("Mapped to"), tr("Set in")}); table->verticalHeader()->hide(); table->verticalHeader()->setDefaultSectionSize(24); table->setEditTriggers(QAbstractItemView::NoEditTriggers); table->setSelectionBehavior(QAbstractItemView::SelectRows); table->setSelectionMode(QAbstractItemView::SingleSelection); table->setShowGrid(false); table->setAccessibleName(tr("Assignments and mappings"));
   auto* h = table->horizontalHeader(); h->setSectionResizeMode(0, QHeaderView::Fixed); table->setColumnWidth(0, 24); for (int i = 1; i < 5; ++i) h->setSectionResizeMode(i, QHeaderView::Stretch); h->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
   connect(table, &QTableWidget::cellClicked, this, [this](int r, int) { if (auto* i = table->item(r, 1)) s_.selectControls({i->data(Qt::UserRole).toString()}); });
@@ -103,6 +109,12 @@ AssignmentTable::AssignmentTable(Session& s, QWidget* parent) : QWidget(parent),
   });
 }
 void AssignmentTable::showEvent(QShowEvent*) { fill(); }
+void AssignmentTable::hideEvent(QHideEvent*) { assign->setChecked(false); }
+void AssignmentTable::removeRow() {
+  const int r = table->currentRow(); auto* i = table->item(r, 1); if (!i) return; const auto id = i->data(Qt::UserRole).toString().toStdString(); size_t k = 0; for (int x = r - 1; x >= 0 && table->item(x, 1)->data(Qt::UserRole) == i->data(Qt::UserRole); --x) ++k;
+  Node* from = nullptr; const auto* maps = effectiveMappings(s_.nodePath(), id, &from); const bool mapped = maps && k < maps->size() && from;
+  s_.edit(mapped ? tr("Remove mapping") : tr("Remove assignment"), [&] { if (mapped) { auto& v = from->mappings[id]; if (k < v.size()) v.erase(v.begin() + long(k)); if (v.empty()) from->mappings.erase(id); } else if (auto* c = s_.control(q(id))) c->hw = {}; });
+}
 void AssignmentTable::fill() {
   const auto path = s_.nodePath(); const int at = table->verticalScrollBar()->value(); table->setRowCount(0); rows_.clear();
   for (auto& c : s_.layout().controls) {
@@ -127,10 +139,11 @@ SettingsDialog::SettingsDialog(Session& s, QWidget* parent) : QDialog(parent), s
   auto tick = [&](QFormLayout* f, const QString& t, bool now, auto set) { auto* w = new QCheckBox(t); w->setChecked(now); f->addRow(w); connect(w, &QCheckBox::toggled, this, [=, this](bool x) { set(x); s_.storeSettings(); emit viewChanged(); }); return w; };
   auto key = [](const char* k) { return [k](auto x) { QSettings().setValue(k, x); }; };
   auto* g = page(tabs, tr("General")); pick(g, tr("When the program starts"), {tr("Offer the templates"), tr("Open the last concert"), tr("Start empty"), tr("Open the last concert in full screen")}, QSettings().value("start", 0).toInt(), key("start"));
-  pick(g, tr("On a new patch, controls"), {tr("Take the value of the patch"), tr("Keep their value"), tr("Go back to the saved value"), tr("Match the hardware")}, int(e.onPatch), [this](int x) { s_.engine.settings().onPatch = OnPatch(x); }); pick(g, tr("When hardware moves, controls"), {tr("Follow the control's own setting"), tr("Jump to it"), tr("Wait until it passes the value"), tr("Move by the same amount")}, int(e.hwMove), [this](int x) { s_.engine.settings().hwMove = HwMove(x); });
+  pick(g, tr("On a new patch, controls"), {tr("Keep their value"), tr("Go back to the saved value"), tr("Match the hardware")}, std::max(0, int(e.onPatch) - 1), [this](int x) { s_.engine.settings().onPatch = OnPatch(x + 1); }); pick(g, tr("When hardware moves, controls"), {tr("Follow the control's own setting"), tr("Jump to it"), tr("Wait until it passes the value"), tr("Move by the same amount")}, int(e.hwMove), [this](int x) { s_.engine.settings().hwMove = HwMove(x); });
   real(g, tr("Fade out the previous patch after"), e.silencePreviousSec, 0, 60, tr(" s"), [this](double x) { s_.engine.settings().silencePreviousSec = x; }); real(g, tr("Tuning of all instruments"), e.tuningCents, -100, 100, tr(" cents"), [this](double x) { s_.engine.settings().tuningCents = x; s_.engine.changed(); });
   audioPage();
   auto* r = page(tabs, tr("Recording")); auto* dir = new QPushButton(q(e.recordDir)); dir->setAccessibleName(tr("Folder")); r->addRow(tr("Folder"), dir); connect(dir, &QPushButton::clicked, this, [this, dir] { const auto d = QFileDialog::getExistingDirectory(this, tr("Folder for recordings"), dir->text()); if (!d.isEmpty()) { dir->setText(d); s_.engine.settings().recordDir = d.toStdString(); s_.storeSettings(); } });
+  { QStringList outs; for (int i = 0; i < 32; ++i) outs << tr("Outputs %1 and %2").arg(2 * i + 1).arg(2 * i + 2); pick(r, tr("Record from"), outs, e.recordOut, [this](int x) { s_.engine.settings().recordOut = x; }); }
   pick(r, tr("Resolution"), {tr("16 bit"), tr("24 bit"), tr("32 bit")}, std::clamp(e.recordBits / 8 - 2, 0, 2), [this](int x) { s_.engine.settings().recordBits = 16 + x * 8; }); tick(r, tr("Count in one bar"), e.countIn, [this](bool x) { s_.engine.settings().countIn = x; });
   midiPage();
   auto* w = page(tabs, tr("View")); tick(w, tr("Show the help line at the foot of the window"), QSettings().value("view/help", true).toBool(), key("view/help")); tick(w, tr("Keep the screen on while performing"), QSettings().value("view/awake", true).toBool(), key("view/awake")); tick(w, tr("Hide the pointer in full screen"), QSettings().value("view/hidePointer", false).toBool(), key("view/hidePointer")); tick(w, tr("Keep plug-in windows on top"), QSettings().value("view/onTop", true).toBool(), key("view/onTop"));

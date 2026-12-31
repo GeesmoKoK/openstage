@@ -195,7 +195,7 @@ struct LiveEngine::Impl : AudioCallback {
   std::atomic<Graph*> next{nullptr}, inUse{nullptr};
   std::atomic<double> bpm{120}, beatsA{0}, silence{8}; std::atomic<int> sigNum{4}, sigDen{4}, cmd{0} /* 1 play 2 stop 3 continue */, octave{0}, hwMove{(int)HwMove::Jump};
   std::atomic<bool> playingA{false}, metroOn{false}, muted{false}, learning{false}, recOn{false}, countIn{false}, tunerA{false}, clockIn{true};
-  std::atomic<int> tunerInput{-1}, sounding{0}; std::atomic<uint32_t> blocks{0}, dropped{0};
+  std::atomic<int> recOut{0}, tunerInput{-1}, sounding{0}; std::atomic<uint32_t> blocks{0}, dropped{0};
   std::atomic<float> cpuA{0}, masterPeak[2]{};
   std::atomic<uint16_t> keys[kPorts][128];                       // bit per channel
   std::atomic<int64_t> lastMidi{0};
@@ -454,7 +454,7 @@ struct LiveEngine::Impl : AudioCallback {
       return true;
     });
   }
-  void syncSettings() { silence = set.silencePreviousSec; countIn = set.countIn; hwMove = (int)(set.hwMove == HwMove::Setting ? HwMove::Jump : set.hwMove); }
+  void syncSettings() { silence = set.silencePreviousSec; countIn = set.countIn; recOut = std::clamp(set.recordOut, 0, kHw / 2 - 1); hwMove = (int)(set.hwMove == HwMove::Setting ? HwMove::Jump : set.hwMove); }
 
   void rebuild(bool killOld = false) {   // the concert was edited
     syncSettings();
@@ -490,12 +490,18 @@ struct LiveEngine::Impl : AudioCallback {
     build(p.back()->instantSilence); onPatch(); applyTempo(); neighbours();
     if (api.onPatchChanged) api.onPatchChanged(cur);
   }
+  template <class M> void back(M& m) {   // to the saved value, else to what the concert says
+    if (m.m.hasSaved) { setNorm(m, m.m.saved, false); return; }
+    if (m.i && m.m.paramId == kBypass) m.i->bypass = m.i->mBypass > 0;
+    else if (m.i) { ParamInfo pi; auto v = m.i->params.find(m.m.paramId); if (v != m.i->params.end()) m.i->p->setParam(m.m.paramId, v->second); else if (info(*m.i->p, m.m.paramId, pi)) m.i->p->setParam(m.m.paramId, pi.def); }
+    else if (m.m.param == StripParam::Volume) m.st->gain = m.st->mGain; else if (m.m.param == StripParam::Pan) m.st->pan = m.st->mPan;
+  }
   void onPatch() {
     for (auto& c : graph->controls) {
       for (auto& m : c.maps) {
         if (m.m.kind == Mapping::DoAction) continue;
         const OnPatch o = m.m.onPatch == OnPatch::Setting ? set.onPatch : m.m.onPatch;
-        if (o == OnPatch::Reset && m.m.hasSaved) setNorm(m, m.m.saved, false);
+        if (o == OnPatch::Reset) back(m);
         if (o == OnPatch::MatchHardware && c.st->hw >= 0 && !m.m.step) { setNorm(m, m.norm(c.st->hw), false); c.st->value = c.st->hw.load(); }
       }
       if (c.mapped) c.st->picked = c.st->hw >= 0 && std::fabs(c.st->hw - value(c)) < 0.02f;
@@ -1010,10 +1016,10 @@ struct LiveEngine::Impl : AudioCallback {
     for (size_t b = 0; b < g->bus.size(); ++b) if (g->lastReader[b] < 0) for (auto& c : g->bus[b]->b) std::fill_n(c.data(), n, 0.f);
     // ---- out
     const float mt = muted ? 0.f : 1.f, k5 = 1 - std::exp(-1.f / (0.005f * (float)sr)); muteS.start(mt); float pk[2] = {};
-    const bool rolling = recOn;
+    const bool rolling = recOn; const size_t ro = size_t(recOut) * 2;
     for (int i = 0; i < n; ++i) {
       const float m = muteS.next(mt, k5); const float l = hw[0][(size_t)i] * m, r = hw[1][(size_t)i] * m;
-      if (rolling && !rec.push({l, r})) dropped.fetch_add(1, std::memory_order_relaxed);
+      if (rolling && !rec.push({hw[ro][(size_t)i] * m, hw[ro + 1][(size_t)i] * m})) dropped.fetch_add(1, std::memory_order_relaxed);
       pk[0] = std::max(pk[0], std::fabs(l)); pk[1] = std::max(pk[1], std::fabs(r));
       for (int c = 0; c < nOut; ++c) out[c][i] = c < kHw ? hw[c][(size_t)i] * m : 0.f;
     }
@@ -1303,10 +1309,7 @@ void LiveEngine::resetControl(const std::string& uid) {
   const GControl* c = d->find(uid); if (!c) return;
   for (auto& m : c->maps) {
     if (m.m.kind == Mapping::DoAction) continue;
-    if (m.m.hasSaved) { d->setNorm(m, m.m.saved, false); continue; }
-    if (m.i && m.m.paramId == kBypass) m.i->bypass = m.i->mBypass > 0;
-    else if (m.i) { ParamInfo pi; auto v = m.i->params.find(m.m.paramId); if (v != m.i->params.end()) m.i->p->setParam(m.m.paramId, v->second); else if (Impl::info(*m.i->p, m.m.paramId, pi)) m.i->p->setParam(m.m.paramId, pi.def); }
-    else if (m.m.param == StripParam::Volume) m.st->gain = m.st->mGain; else if (m.m.param == StripParam::Pan) m.st->pan = m.st->mPan;
+    d->back(m);
   }
   c->st->fromHw = false; c->st->picked = false;
 }
@@ -1388,6 +1391,12 @@ float LiveEngine::cpu() const { return d->cpuA; }
 void LiveEngine::masterMeter(float p[2]) const { for (int c = 0; c < 2; ++c) p[c] = d->masterPeak[c]; }
 void LiveEngine::setMidiClockIn(bool on) { d->clockIn = on; }
 void LiveEngine::setTuner(bool on, int input) { d->tunerInput = input; d->tunerA = on; if (!on) d->tunerBuf.clear(); }
+std::string LiveEngine::tunedStrip() const {
+  if (!d->graph) return {}; const int in = d->tunerInput; const auto& e = d->graph->e;
+  if (in < 0) return d->graph->tuner < 0 ? std::string() : e[(size_t)d->graph->tuner].g->st->uid;
+  for (auto& x : e) if (x.g->type == StripType::Audio && !x.tail && (x.g->input == in || (x.g->inStereo && x.g->input + 1 == in))) return x.g->st->uid;
+  return {};
+}
 bool LiveEngine::tunerOn() const { return d->tunerA; }
 TunerReading LiveEngine::tuner() const {
   TunerReading r; auto& b = d->tunerBuf; const size_t want = (size_t)(d->sr * 0.085);
