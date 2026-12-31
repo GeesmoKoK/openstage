@@ -83,3 +83,6 @@ part of its metronome settings).
 In round 16 the saving on Windows while a track is open was only presumed to be repaired; the test for it now passes on Windows.
 
 Still open: a patch that sends to a bus of the concert may arrive in another concert without the return (not checked).
+
+A security review after round 17: an SFZ in an imported patch could name audio files elsewhere on the disk, which the next save copied into the
+concert. Samples are now taken only from the concert or patch that the SFZ came with. An SFZ that lies in no bundle is trusted, as its owner chose it.

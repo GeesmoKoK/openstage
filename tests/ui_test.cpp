@@ -291,6 +291,8 @@ static void round15() {
   const auto more = d.filePath("Copy.concert"); CHECK(t.save(more, &e)); Session u; CHECK(u.open(more, &e)); const auto k2 = u.slot(b, -1)->file; CHECK(k2 != kit && QFileInfo::exists(q(sonora::dsp::sfzSamples(k2).at(0))));
   wav(d.filePath("secret.wav")); { QFile f(q(k2)); CHECK(f.open(QIODevice::Append)); f.write("<region> sample=../../../../../secret.wav key=61\n<region> sample=../../../../secret.wav key=62\n<region> sample=../../../../../../secret.wav key=63\n"); } CHECK(u.save(d.filePath("Third.concert"), &e)); QDirIterator i(d.filePath("Third.concert"), {"secret*"}, QDir::Files, QDirIterator::Subdirectories); CHECK(!i.hasNext());
   bool near = false; for (auto& x : sonora::dsp::sfzSamples(k2)) near |= QFileInfo::exists(q(x)) && x.find("secret") != std::string::npos; CHECK(near);   // it was within reach
+  { Rig o("Bare Stage"); o.act("instrumentStrip"); const std::string z = o.s.strip()->uid; o.s.edit("import", [&] { auto& y = findStrip(o.s.root(), z)->instrument; y = {}; y.id = "sonora.sampler"; y.file = k2; }); CHECK(o.s.save(d.filePath("Fourth.concert"), &e));   // as in an imported patch
+    QDirIterator j(d.filePath("Fourth.concert"), {"secret*"}, QDir::Files, QDirIterator::Subdirectories); CHECK(!j.hasNext()); QDirIterator k(d.filePath("Fourth.concert"), {"a.wav"}, QDir::Files, QDirIterator::Subdirectories); CHECK(k.hasNext()); }
 }
 struct Windowed : sonora::Processor, EditedAware {   // like a plug-in with a window of its own
   uint8_t sound = 1; bool touched = false; void turn(uint8_t v) { sound = v; touched = true; }

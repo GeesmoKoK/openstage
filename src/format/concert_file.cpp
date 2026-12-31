@@ -456,10 +456,12 @@ static bool writeExtra(const fs::path& tmp, const fs::path& source, Node& decode
       if (link && !real.lexically_relative(source).string().starts_with("..")) fs::create_hard_link(real, to, e);
       if (!fs::exists(to)) { e.clear(); fs::copy_file(real, to, e); } if (e) ok = fail(error, "cannot copy " + real.string() + " into the concert: " + e.message());
     };
-    const fs::path real = fs::weakly_canonical(from, e); std::string rel = within(real); std::vector<fs::path> samples; fs::path base = real.parent_path();
+    const fs::path real = fs::weakly_canonical(from, e); std::string rel = within(real); std::vector<fs::path> samples; fs::path base = real.parent_path(), origin;
+    for (fs::path p = base; origin.empty() && p.has_relative_path(); p = p.parent_path()) if (plain(p / kData, fs::file_type::regular)) origin = p;   // the concert or patch it came with, whatever its name
+    auto reach = [&](const fs::path& f) { if (origin.empty()) return true; const auto r = f.lexically_relative(origin); return !r.empty() && *r.begin() != ".."; };
     if (fold(real.extension().string()) == ".sfz") for (auto& n : sonora::dsp::sfzSamples(real.string())) {   // an instrument in many files goes as a whole
       const fs::path one = fs::weakly_canonical(n, e); const auto kind = fold(one.extension().string());
-      if (e || !fs::is_regular_file(one, e) || (kind != ".wav" && kind != ".flac" && kind != ".aif" && kind != ".aiff" && kind != ".ogg") || (!rel.empty() && within(one).empty())) continue;   // a concert of somebody else must not collect files of ours
+      if (e || !fs::is_regular_file(one, e) || (kind != ".wav" && kind != ".flac" && kind != ".aif" && kind != ".aiff" && kind != ".ogg") || !reach(one) || (!rel.empty() && within(one).empty())) continue;   // a concert of somebody else must not collect files of ours
       samples.push_back(one); while (!base.empty() && base != base.root_path() && *one.lexically_relative(base).begin() == "..") base = base.parent_path();
     }
     std::string dir;
