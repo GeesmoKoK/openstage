@@ -99,8 +99,9 @@ void paintControl(QPainter& p, const ScreenControl& c, const ControlView& v) {
   auto button = [&](const QRectF& a, const QString& t) {
     const QRectF b = a.adjusted(3, 3, -3, -3);
     p.setPen(pen(lit ? col : track, 2.5)); p.setBrush(lit ? QColor(col.red(), col.green(), col.blue(), 60) : panel); p.drawRect(b);
-    p.fillRect(QRectF(b.left() + 8, b.top() + 8, b.width() - 16, 5), lit ? col : track);
-    label(p, b.adjusted(8, 14, -8, -4), t, lit ? text : v.textColor, std::min(24., b.height() * 0.3));
+    const bool low = b.height() < 40;   // no room for a lamp above the name: it goes to the side
+    p.fillRect(low ? QRectF(b.left() + 4, b.top() + 4, 4, b.height() - 8) : QRectF(b.left() + 8, b.top() + 8, b.width() - 16, 5), lit ? col : track);
+    label(p, low ? b.adjusted(11, 1, -4, -1) : b.adjusted(8, 14, -8, -4), t, lit ? text : v.textColor, low ? b.height() * 0.62 : std::min(24., b.height() * 0.3));
   };
   auto upright = [&](const QRectF& a, bool centre) {   // wheels
     const QRectF b = a.adjusted(a.width() * 0.2, 4, -a.width() * 0.2, -4); const double y = b.bottom() - 10 - val * (b.height() - 20);
@@ -131,7 +132,7 @@ void paintControl(QPainter& p, const ScreenControl& c, const ControlView& v) {
       p.fillRect(QRectF(x, a.top(), w, len + 18), QColor(col.red(), col.green(), col.blue(), 70)); p.setPen(pen(col, 2)); p.setBrush(Qt::NoBrush); p.drawRect(QRectF(x, a.top(), w, len + 18));
       p.setPen(pen(text, 2.5)); p.setBrush(raised); const QRectF tab(a.left() + 5, a.top() + len + 4, a.width() - 10, 28); p.drawRect(tab); label(p, tab, QString::number(n), text, 18, Qt::AlignCenter, true); break;
     }
-    case ControlType::Button: button(r, v.label.isEmpty() ? v.text : v.label); break;
+    case ControlType::Button: button(r, c.lines < 1 && c.label.empty() ? QString() : v.label.isEmpty() ? v.text : v.label); break;
     case ControlType::DrumPad: {
       const QRectF b = r.adjusted(4, 4, -4, -4); p.setPen(pen(val > 0 ? col : track, 3)); p.setBrush(val > 0 ? QColor(col.red(), col.green(), col.blue(), 50 + int(val * 150)) : panel); p.drawRect(b);
       const double k = std::min(b.width(), b.height()) * 0.18; p.setPen(pen(col, 2.5)); p.drawLine(b.topLeft() + QPointF(9, 9 + k), b.topLeft() + QPointF(9, 9)); p.drawLine(b.topLeft() + QPointF(9, 9), b.topLeft() + QPointF(9 + k, 9));

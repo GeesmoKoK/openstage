@@ -144,6 +144,7 @@ static void read(const Archive& a, Layout& out, Context& cx) {
     c.x = (float)(x * px); c.y = (float)(top * px); c.w = (float)(cw * px); c.h = (float)(high * px);
     if (a.get(*m, "showObjectName").truth()) c.label = a.text(a.get(*m, "objectName"));
     if (!a.get(*m, "showParameterName").null()) c.lines = a.get(*m, "showParameterName").truth() + a.get(*m, "showParameterValue").truth();
+    if (!c.label.empty()) c.lines = std::max(c.lines, 1);
     if (c.type == ControlType::Keyboard) {
       c.keys = a.get(*m, "keyboardSize").integer(61); c.lowKey = a.get(*m, "startKey").integer(36); c.showLayers = a.get(*m, "enableLayerDisplay").truth(true);
       c.label = a.text(a.get(*m, "name"));
