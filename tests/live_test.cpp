@@ -273,6 +273,7 @@ static void controls() {
   r.m(0x90, 36, 100); r.run(0.01); r.m(0x80, 36, 0); r.run(0.01); CHECK(r.e.metronomeOn() && r.e.controlValue("btn") == 1 && r.e.controlText("btn") == "On", "press toggles"); CHECK((fb == std::vector<uint8_t>{0x90, 36, 127}), "lamp"); r.m(0x90, 36, 100); r.m(0x80, 36, 0); r.run(0.01); CHECK(!r.e.metronomeOn(), "again");
   r.root.mappings["btn"][0].action = Action::NextPatch; r.e.changed(); r.m(0x90, 36, 100); r.run(0.01); CHECK(r.e.currentPatch() == "b", "next patch from a pad"); r.e.selectPatch("a"); r.e.setControl("btn", 1); CHECK(r.e.currentPatch() == "b", "from the screen");
   r.root.mappings["btn"][0].action = Action::PatchName; r.e.changed(); CHECK(r.e.controlText("btn") == "b", "name"); r.root.mappings["btn"][0].action = Action::Tempo; r.e.changed(); r.e.setTempo(99); CHECK(r.e.controlText("btn") == "99.0 BPM", "tempo text");
+  for (int k = 0; k < (int)Action::Count; ++k) { r.root.mappings["btn"][0].action = (Action)k; r.e.changed(); CHECK(k == 0 || !r.e.controlTarget("btn").empty(), "action %d has a name", k); r.e.controlText("btn"); }
   // single-message button, pad velocity
   Mapping mu; mu.strip = "z"; mu.param = StripParam::Volume; mu.useVelocity = true; mu.min = 0; mu.max = 1; bt.type = ControlType::DrumPad; r.root.mappings["btn"] = {mu}; r.e.changed(); r.m(0x90, 36, 127); r.run(0.01); CHECK(r.e.controlText("btn") == "6.0 dB", "velocity"); r.m(0x80, 36, 0); r.m(0x90, 36, 64); r.run(0.01); CHECK(r.e.controlText("btn") == "-5.9 dB", "velocity %s", r.e.controlText("btn").c_str());
   // learn

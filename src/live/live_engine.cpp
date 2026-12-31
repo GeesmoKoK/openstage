@@ -1187,9 +1187,10 @@ std::string LiveEngine::controlTarget(const std::string& uid) const {
   const GControl* c = d->find(uid); if (!c || c->maps.empty()) return {};
   const GMap& m = c->maps[0];
   if (m.m.kind == Mapping::DoAction) {
-    static const char* names[(int)Action::Count] = {"", "Current Program", "Next Patch", "Previous Patch", "Patch +10", "Patch -10", "Next Set", "Previous Set", "Patch Name", "Set Name",
+    static const char* names[] = {"", "Current Program", "Next Patch", "Previous Patch", "Patch +10", "Patch -10", "Next Set", "Previous Set", "Patch Name", "Set Name",
       "Concert Name", "Tuner", "Master Tuning", "Master Mute", "Tap Tempo", "Metronome", "Beat Clock", "Beat Count", "MIDI Activity", "Panic", "CPU Load", "Record", "Play/Stop", "Play", "Stop",
-      "Continue", "Compare Patch", "Current Time", "Smart Tab", "Link Peers", "Link Quantum", "Octave Up", "Octave Down", "Show Plug-in", "Image Page", "Tempo"};
+      "Continue", "Compare Patch", "Current Time", "Smart Tab", "Link Peers", "Link Quantum", "Octave Up", "Octave Down", "Show Plug-in", "Image Page", "Tempo", "Next Page", "Previous Page"};
+    static_assert(sizeof names / sizeof *names == (size_t)Action::Count, "a name for every action");
     return names[std::clamp((int)m.m.action, 0, (int)Action::Count - 1)];
   }
   if (m.i && m.m.paramId == kBypass) return "Bypass";
