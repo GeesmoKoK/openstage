@@ -57,7 +57,8 @@ ControlView Workspace::view(const ScreenControl& c) const {
     }
   const auto* maps = effectiveMappings(path, c.uid); const Mapping* m = maps && !maps->empty() ? &maps->front() : nullptr;
   v.mapped = m;
-  v.value = e.controlValue(c.uid); v.text = c.type == ControlType::Smart && !m ? QString() : q(e.controlText(c.uid));
+  v.value = e.controlValue(c.uid); if (c.showHardware) if (const float hw = e.hardwareValue(c.uid); hw >= 0) v.value = hw;
+  v.text = c.type == ControlType::Smart && !m ? QString() : q(e.controlText(c.uid));
   if (m && m->kind == Mapping::DoAction && m->action == Action::ImagePage) for (auto& f : pdfs()) { const int n = pdfPages(f); v.value = n > 1 ? float(pdfPage(f)) / float(n - 1) : 0; v.text = tr("Page %1 of %2").arg(pdfPage(f) + 1).arg(n); break; }
   if (!named) { const QString target = q(e.controlTarget(c.uid)); v.label = !target.isEmpty() ? target : m ? s_.mappingName(*m) : q(c.name); }
   switch (c.type) {

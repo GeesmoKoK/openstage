@@ -140,7 +140,7 @@ static void ours(const fs::path& tmp) {
     auto s = std::make_unique<Strip>(); s->uid = newUid(); s->type = t; s->name = name; s->midiOut = t == StripType::External ? "Port" : ""; s->program = t == StripType::External ? 12 : -1; s->input = t == StripType::Aux ? 1 : t == StripType::Audio ? 2 : 0; p->strips.push_back(std::move(s));
   }
   Slot play; play.id = "osg.playback"; play.file = wav.string(); play.state = {1, 2, 3}; p->strips[1]->audioFx = {Slot{}, play}; p->strips[0]->sends.push_back({2, 0.5f, false, SendMode::PreFader});
-  p->strips[0]->transforms.push_back({1, 11, false, {{0, 1}, {1, 0}}}); p->strips[0]->keyOverride = RangeOverride::Add;
+  p->strips[0]->transforms.push_back({1, 11, false, {{0, 1}, {1, 0}}}); p->strips[0]->keyOverride = RangeOverride::Add; p->strips[0]->layerBypass = true;
   p->hasLayout = true; p->layout = d->root->layout; p->layout.controls.resize(3);
   CHECK(writeConcert(*d, path, &err)); auto e = readConcert(path, &err); CHECK(e && e->warnings.empty());
   auto& back = patches(*e->root)[0]->strips[1]->audioFx[1]; CHECK(back.file != wav.string() && get(back.file) == get(wav)); back.file = wav.string();

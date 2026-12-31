@@ -54,6 +54,7 @@ class LiveEngine {
   std::function<void(const std::string& port, const uint8_t*, size_t)> midiOut;   // called from poll()
   // ---- screen controls ----
   void setControl(const std::string& control, float value, float velocity = 1);  // user moved it on screen
+  float hardwareValue(const std::string& uid) const;                            // where the hardware of a control stands; -1 = not moved yet
   float controlValue(const std::string& control) const;
   std::string controlText(const std::string& control) const;                     // value as text ("-6.0 dB", patch name...)
   std::string controlTarget(const std::string& control) const;                   // parameter name

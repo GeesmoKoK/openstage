@@ -258,6 +258,15 @@ static void looptempo() {   // a free first take gives the tempo and starts the 
   CHECK(std::fabs(r.e.tempo() - 4 * 2 * 60 / lp.length()) < 0.01 && std::fabs(r.e.tempo() - 133.3) < 1, "two bars: %f for %f s", r.e.tempo(), lp.length()); CHECK(r.e.playing() && lp.state() == LoopbackApi::Playing, "clock runs, loop stays"); CHECK(std::fabs(r.e.beats() * 60 / r.e.tempo() - lp.position()) < 0.001, "together: %f %f", r.e.beats(), lp.position());
 }
 
+static void layers() {   // a layer that is off, how hard the keyboard must be played, where the hardware stands
+  Rig r; auto& p = Rig::node(*r.setA, Node::Patch, "p0"); std::vector<std::vector<uint8_t>> out; r.e.midiOut = [&](const std::string&, const uint8_t* b, size_t n) { out.emplace_back(b, b + n); }; auto& x = Rig::strip(p, StripType::External, "ext"); x.midiOut = "synth"; x.input = -1;
+  ScreenControl k; k.uid = "kb"; k.type = ControlType::Keyboard; r.root.layout.controls.push_back(k); ScreenControl f; f.uid = "f"; f.type = ControlType::FaderV; f.hw.type = Assignment::Cc; f.hw.number = 20; r.root.layout.controls.push_back(f); Mapping m; m.strip = "ext"; m.min = 0.3f; m.max = 0.6f; r.root.mappings["f"] = {m}; r.go("p0");
+  auto hit = [&](int v) { out.clear(); r.m(0x90, 60, v); r.run(0.01); int got = 0; for (auto& o : out) if (o[0] >> 4 == 9) got = o[2]; r.m(0x80, 60, 0); r.run(0.01); return got; };
+  CHECK(hit(40) == 40, "as played"); for (auto& c : r.root.layout.controls) if (c.uid == "kb") c.velocitySensitivity = 1; r.e.changed(); CHECK(hit(40) == 71 && hit(127) == 127 && hit(1) >= 1, "easier: %d", hit(40)); for (auto& c : r.root.layout.controls) c.velocitySensitivity = 0;
+  x.layerBypass = true; r.e.changed(); CHECK(hit(90) == 0, "off"); x.layerBypass = false; r.e.changed(); CHECK(hit(90) == 90, "on again");
+  CHECK(r.e.hardwareValue("f") < 0, "not moved"); r.m(0xB0, 20, 127); r.run(0.01); CHECK(r.e.hardwareValue("f") == 1 && r.e.controlValue("f") > 0.99f, "hardware at the top");
+}
+
 static void programs() {
   Rig r; std::vector<Node*> p; for (auto* n : {"p0", "p1", "p2"}) { p.push_back(&Rig::node(*r.setA, Node::Patch, n)); p.back()->hasProgram = true; p.back()->program = (int)p.size() - 1; } auto& q = Rig::node(*r.setB, Node::Patch, "q"); q.hasProgram = q.hasBank = true; q.program = 1; q.bank = 2;
   std::vector<std::vector<uint8_t>> out; r.e.midiOut = [&](const std::string& port, const uint8_t* b, size_t n) { CHECK(port == "synth", "%s", port.c_str()); out.emplace_back(b, b + n); };
@@ -377,7 +386,7 @@ static void stress() {
 int main(int argc, char** argv) {
   QCoreApplication app(argc, argv); std::setlocale(LC_NUMERIC, "C");
   const auto tmp = std::filesystem::temp_directory_path() / ("openstage-live-" + newUid()); std::filesystem::create_directories(tmp);
-  if (argc < 2) { levels(); routing(); notes(); overrides(); patchChange(); programs(); steps(); reloads(); tails(); looptempo(); controls(); clocks(); audioIn(tmp.string()); tunerMute(); alias(); }
+  if (argc < 2) { levels(); routing(); notes(); overrides(); patchChange(); programs(); steps(); reloads(); layers(); tails(); looptempo(); controls(); clocks(); audioIn(tmp.string()); tunerMute(); alias(); }
   stress();
   std::filesystem::remove_all(tmp);
   std::puts(fails ? "live FAILED" : "live ok"); return fails != 0;

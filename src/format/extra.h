@@ -27,7 +27,7 @@ template <class F> void fields(Strip& s, F&& f) {
   f("filterExpression", s.filterExpression); f("filterTouch", s.filterTouch); f("ignoreTuning", s.ignoreTuning); f("transpose", s.transpose, -127, 127);
   f("transforms", s.transforms); f("velocityCurve", s.velocityCurve); f("noteCurve", s.noteCurve); f("keyLow", s.keyLow, 0, 127); f("keyHigh", s.keyHigh, 0, 127);
   f("floatLow", s.floatLow, 0, 127); f("floatHigh", s.floatHigh, 0, 127); f("velLow", s.velLow, 0, 127); f("velHigh", s.velHigh, 0, 127);
-  f("velLowOffset", s.velLowOffset, -127, 127); f("velHighOffset", s.velHighOffset, -127, 127); f("keyOverride", s.keyOverride, 0, 2);
+  f("velLowOffset", s.velLowOffset, -127, 127); f("velHighOffset", s.velHighOffset, -127, 127); f("keyOverride", s.keyOverride, 0, 2); f("layerBypass", s.layerBypass);
   f("volumeCc", s.volumeCc); f("panCc", s.panCc); f("expressionCc", s.expressionCc); f("midiOut", s.midiOut); f("midiOutChannel", s.midiOutChannel, 0, 16);
   f("program", s.program, -1, 127); f("bankMsb", s.bankMsb, -1, 127); f("bankLsb", s.bankLsb, -1, 127);
 }
@@ -43,7 +43,7 @@ template <class F> void fields(Assignment& s, F&& f) {
 template <class F> void fields(ScreenControl& s, F&& f) {
   f("name", s.name); f("type", s.type, 0, (int)ControlType::Count - 1); f("x", s.x, -1e5, 1e5); f("y", s.y, -1e5, 1e5); f("w", s.w, 0, 1e5); f("h", s.h, 0, 1e5);
   f("group", s.group); f("hw", s.hw); f("hwMove", s.hwMove, 0, 3); f("color", s.color, 0, 255); f("textColor", s.textColor, 0, 255); f("label", s.label);
-  f("lines", s.lines, 0, 3); f("keys", s.keys, 1, 128); f("lowKey", s.lowKey, 0, 127); f("showLayers", s.showLayers); f("sensitivity", s.velocitySensitivity, -1, 1);
+  f("lines", s.lines, 0, 3); f("keys", s.keys, 1, 128); f("lowKey", s.lowKey, 0, 127); f("showLayers", s.showLayers); f("showHardware", s.showHardware); f("sensitivity", s.velocitySensitivity, -1, 1);
   f("viewSets", s.viewSets); f("dualColumn", s.dualColumn); f("markers", s.markers); f("items", s.items, 1, 512); f("hideRuler", s.hideRuler); f("text", s.text);
   f("fontSize", s.fontSize, 1, 1000); f("align", s.align, 0, 2); f("image", s.image); f("panel", s.panel, 0, 255); f("stretch", s.stretch);
 }

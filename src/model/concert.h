@@ -60,6 +60,7 @@ struct Strip {
   int keyLow = 0, keyHigh = 127, floatLow = 0, floatHigh = 0;
   int velLow = 1, velHigh = 127, velLowOffset = 0, velHighOffset = 0;
   RangeOverride keyOverride = RangeOverride::Off;
+  bool layerBypass = false;         // takes no notes
   bool volumeCc = true, panCc = true, expressionCc = true;
   // external instrument
   std::string midiOut; int midiOutChannel = 1; int program = -1, bankMsb = -1, bankLsb = -1;
@@ -120,6 +121,7 @@ struct ScreenControl {
   int keys = 61, lowKey = 36; bool showLayers = true; float velocitySensitivity = 0;  // keyboard; -1..1
   bool viewSets = true, dualColumn = false, markers = false; int items = 8;           // selector
   bool hideRuler = false;           // waveform
+  bool showHardware = false;        // draws where the hardware stands, not the parameter
   std::string text; int fontSize = 24; int align = 0;                                 // text; 0 left, 1 centre, 2 right
   std::string image; int panel = 0; bool stretch = true;                              // background
   // what the control shows (per level, from the file's Attributes): see Node::attributes

@@ -144,7 +144,7 @@ struct GStrip {                      // a strip as compiled from the concert; ne
   uint8_t vel[128]; float noteFactor[128];
   struct { int bus; SendMode mode; } sends[kSends]; int nSends = 0;
   int outPort = -1, outCh = 0, program = -1, msb = -1, lsb = -1;
-  int latency = 0; bool rings = false;   // left alone after a patch change until it is silent by itself
+  bool deaf = false; int latency = 0; bool rings = false;   // left alone after a patch change until it is silent by itself
 };
 struct Entry { std::shared_ptr<GStrip> g; bool tail = false, kill = false; int from = 0; /* entry that plays our instrument */ bool shared = false; };
 
@@ -172,6 +172,7 @@ struct Graph {
   std::vector<GControl> controls; std::vector<Program> programs;
   int progChannel = -1, progPort = -1, panLaw = 0; bool passUnmapped = true, sendUnused = true;
   decltype(ConcertDoc::metronome) metro;
+  std::map<int, float> feel;   // by port, -1 = the others: exponent for the velocity, from the keyboards of the layout
   std::shared_ptr<StripState> master; int tuner = -1;   // entry the tuner hears: the first audio strip of the patch, else of its set or the concert
 };
 
@@ -309,7 +310,7 @@ struct LiveEngine::Impl : AudioCallback {
       for (auto& t : path[(size_t)i]->inputTransforms) g->moves.push_back({ports.id(t.device), t.channel, t.cc, t.to});
     }
     g->keyLow = s.keyLow; g->keyHigh = s.keyHigh; g->floatLow = std::clamp(s.floatLow, 0, 12); g->floatHigh = std::clamp(s.floatHigh, 0, 12);
-    g->velLow = s.velLow; g->velHigh = s.velHigh; g->over = s.keyOverride;
+    g->velLow = s.velLow; g->velHigh = s.velHigh; g->over = s.keyOverride; g->deaf = s.layerBypass;
     for (int v = 0; v < 128; ++v) {
       const float w = s.velHigh > s.velLow ? std::clamp((float)(v - s.velLow) / (s.velHigh - s.velLow), 0.f, 1.f) : 0.f;
       const float o = evalCurve(s.velocityCurve, v / 127.f) * 127 + s.velLowOffset + (s.velHighOffset - s.velLowOffset) * w;
@@ -331,6 +332,7 @@ struct LiveEngine::Impl : AudioCallback {
       const auto p = path(); const Layout& lay = effectiveLayout(p);
       std::map<std::string, const ScreenControl*> byUid; for (auto& c : lay.controls) byUid[c.uid] = &c;
       for (auto* n : p) for (auto& s : n->strips) if (s->uid.size()) { for (auto& f : s->audioFx) if (auto* o = f.sidechain.empty() ? nullptr : findStrip(*doc->root, f.sidechain)) ensure(*o); }
+      for (auto& c : lay.controls) if (c.type == ControlType::Keyboard && c.velocitySensitivity != 0) { const float x = std::exp2(-std::clamp(c.velocitySensitivity, -1.f, 1.f)); g->feel[ports.id(c.hw.device)] = x; g->feel[ports.id(c.uid)] = x; }
       bool metro = false;
       for (size_t l = 0; l < p.size(); ++l) for (auto& s : p[l]->strips) { g->e.push_back({compile(*s, (int)l, p, byUid)}); metro |= s->type == StripType::Metronome; if (s->type == StripType::Master && !g->master) g->master = g->e.back().g->st; }
       for (int k = 0; k < (int)g->e.size(); ++k) if (g->e[(size_t)k].g->type == StripType::Audio && (g->tuner < 0 || g->e[(size_t)k].g->level > g->e[(size_t)g->tuner].g->level)) g->tuner = k;
@@ -634,7 +636,7 @@ struct LiveEngine::Impl : AudioCallback {
     if (s.nEv < kEv) s.ev[s.nEv++] = {(uint32_t)std::max(0, frame), (uint8_t)st, (uint8_t)d1, (uint8_t)d2, nullptr, 0};
   }
   static bool hears(const GStrip& s, int port, int ch) {
-    return (s.type == StripType::Instrument || s.type == StripType::External) && (s.channel == 0 || s.channel == ch + 1) &&
+    return !s.deaf && (s.type == StripType::Instrument || s.type == StripType::External) && (s.channel == 0 || s.channel == ch + 1) &&
            (s.port < 0 || s.port == port || s.altPort == port);
   }
   static int outCh(const GStrip& s, int ch) { return s.channel ? 0 : ch; }
@@ -658,6 +660,7 @@ struct LiveEngine::Impl : AudioCallback {
     return lo && hi;
   }
   void noteOn(int port, int ch, int note, int vel, int frame) {
+    if (!g->feel.empty()) { auto f = g->feel.find(port); if (f == g->feel.end()) f = g->feel.find(-1); if (f != g->feel.end()) vel = std::clamp((int)std::lround(127 * std::pow(vel / 127.f, f->second)), 1, 127); }
     assignSplits(note);
     bool cover[3] = {}, replace[4] = {};
     for (auto& e : g->e) if (!e.tail && hears(*e.g, port, ch) && inRange(*e.g, note)) { cover[e.g->level] = true; if (e.g->over == RangeOverride::Replace) replace[e.g->level] = true; }
@@ -1232,6 +1235,7 @@ void LiveEngine::setControl(const std::string& uid, float v, float vel) {
   }
   d->evq.push(i);
 }
+float LiveEngine::hardwareValue(const std::string& uid) const { auto i = d->ctls.find(uid); return i == d->ctls.end() ? -1.f : i->second->hw.load(); }
 float LiveEngine::controlValue(const std::string& uid) const {
   if (auto* c = d->find(uid)) return d->value(*c);
   auto i = d->ctls.find(uid); return i == d->ctls.end() ? 0.f : i->second->value.load();

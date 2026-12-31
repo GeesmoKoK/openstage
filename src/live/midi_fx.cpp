@@ -258,7 +258,7 @@ class Modifier : public MidiFx {
 
 class Arp : public MidiFx {
  public:
-  enum { RUN, RATE, MODE, OCT, GATE, SWING, VEL, LATCH, SYNC, LEN, STEP1 };
+  enum { RUN, RATE, MODE, OCT, GATE, SWING, VEL, LATCH, SYNC, LEN, STEP1, HOLD = STEP1 + 16 };
   Arp() {
     add("Run", "", 0, 1, 1, true, 2); add("Rate", "", 1, 14, 5, true, 14);
     add("Order", "", 0, 7, 0, true, 8);   // up, down, up/down, down/up, outside in, random, as played, chord
@@ -267,6 +267,7 @@ class Arp : public MidiFx {
     add("Latch", "", 0, 1, 0, true, 2); add("Start On", "", 0, 1, 0, true, 2);  // key, or the next step of the beat
     add("Steps", "", 1, 16, 16, true, 16);
     for (auto* n : kStepNames) add(n, "%", 0, 100, 100);  // velocity of the step, 0 = rest
+    add("Latch Mode", "", 0, 2, 0, true, 3);     // what a key does to latched notes: start anew, transpose them, join them
   }
   void reset() override { MidiFx::reset(); nh_ = 0; pedal_ = false; k_ = 0; next_ = -1; }
  protected:
@@ -298,7 +299,12 @@ class Arp : public MidiFx {
   void press(const MidiEvent& e) {
     bool any = false;
     for (int k = 0; k < nh_; ++k) any |= h_[k].down;
-    if (!any && pb(LATCH)) nh_ = 0;
+    if (!any && pb(LATCH) && nh_ && pi(HOLD) == 1) {   // the lowest note goes to the key, the others with it
+      int low = 127, high = 0; for (int k = 0; k < nh_; ++k) { low = std::min<int>(low, h_[k].note); high = std::max<int>(high, h_[k].note); }
+      const int by = e.d1 - low; if (high + by <= 127) for (int k = 0; k < nh_; ++k) h_[k].note = (uint8_t)(h_[k].note + by);
+      return;
+    }
+    if (!any && pb(LATCH) && pi(HOLD) != 2) nh_ = 0;
     if (!nh_) {
       idx_ = 0; pat_ = 0;
       const double b = b0_ + e.frame / spb_;

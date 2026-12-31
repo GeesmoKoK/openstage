@@ -176,7 +176,7 @@ void Inspector::stripPages() {
       auto* add = new QPushButton(tr("Add a rule")); connect(add, &QPushButton::clicked, this, [=, this] { s_.edit(tr("Add a controller rule"), [&] { if (auto* x = get()) x->transforms.push_back({1, 11}); }); }); g->addWidget(add, r, 0, 1, 4); fl->addRow(box); }
     h->addStretch();
     page = columns(tr("Layer"), h);
-    { Form<Strip> f(s_, formColumn(page, h, tr("Keys")), key, get); f.note(tr("Lowest key"), &Strip::keyLow); f.note(tr("Highest key"), &Strip::keyHigh);
+    { Form<Strip> f(s_, formColumn(page, h, tr("Keys")), key, get); f.check(tr("Plays"), &Strip::layerBypass, true); f.note(tr("Lowest key"), &Strip::keyLow); f.note(tr("Highest key"), &Strip::keyHigh);
       auto* both = new QWidget; auto* bh = new QHBoxLayout(both); bh->setContentsMargins(0, 0, 0, 0); bh->setSpacing(4); f.put(tr("Learn"), both);
       for (const bool high : {false, true}) { auto* b = new QPushButton(high ? tr("Highest") : tr("Lowest")); b->setObjectName(high ? "learnHigh" : "learnLow"); b->setCheckable(true); b->setWhatsThis(tr("Then play the key on your keyboard.")); bh->addWidget(b); connect(b, &QPushButton::toggled, this, [this, b, high](bool on) { if (on) if (auto* o = b->parentWidget()->findChild<QPushButton*>(high ? "learnLow" : "learnHigh")) o->setChecked(false); learnKey(on ? b : nullptr, high); }); }
       f.num(tr("Floating split below"), &Strip::floatLow, 0, 12); f.num(tr("Floating split above"), &Strip::floatHigh, 0, 12); bool above = false; if (owner) for (auto* n : pathTo(s_.root(), owner->uid)) if (n != owner) for (auto& o : n->strips) above |= o->type == StripType::Instrument || o->type == StripType::External;
@@ -256,7 +256,7 @@ void LayoutInspector::rebuild() {
       { auto* t = new QComboBox; t->addItems({tr("By its kind"), tr("Always"), tr("Never")}); t->setCurrentIndex(c->hw.thruAlways ? 1 : c->hw.thruAuto ? 0 : 2); f.put(tr("Pass on to strips"), t); t->setWhatsThis(tr("By its kind: volume, pan, expression, sustain, modulation, pitch bend and aftertouch also reach the instruments. Other controllers only move this control."));
         connect(t, &QComboBox::activated, t, f.set<int>(tr("Pass on to strips"), [](Assignment& a, int i) { a.thruAlways = i == 1; a.thruAuto = i == 0; }, false)); }
        f.choice(tr("Send value to"), &Assignment::feedbackPort, s_.midiOutputs(), tr("Nowhere"));
-      Form<ScreenControl> k(s_, fl, key, get); k.pick(tr("When moved"), &ScreenControl::hwMove, {tr("As in settings"), tr("Jump to it"), tr("Catch the value first"), tr("Move by the same amount")});
+      Form<ScreenControl> k(s_, fl, key, get); k.check(tr("Show the hardware value"), &ScreenControl::showHardware); k.pick(tr("When moved"), &ScreenControl::hwMove, {tr("As in settings"), tr("Jump to it"), tr("Catch the value first"), tr("Move by the same amount")});
     }
   }
   v->addStretch(); setWidget(w); verticalScrollBar()->setValue(scroll);

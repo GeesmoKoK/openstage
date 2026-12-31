@@ -100,9 +100,9 @@ void LayerEditor::paintEvent(QPaintEvent*) {
   else { k.paint(p, s_.engine.heldNotes("")); }
   if (rs.empty()) { p.setPen(dim); p.drawText(QRectF(0, kKeys, width(), kRow * 2), Qt::AlignCenter, tr("This patch has no instrument strips. Add one with the + button over the channel strips.")); }
   for (int i = 0; i < int(rs.size()); ++i) {
-    const Strip& s = *rs[i]; const QRectF b = barRect(i); const QColor c = swatch(s.color); const bool sel = s_.strip() == rs[i];
+    const Strip& s = *rs[i]; const QRectF b = barRect(i); const QColor c = s.layerBypass ? raised : swatch(s.color); const bool sel = s_.strip() == rs[i];
     if (i % 2 == 0) p.fillRect(QRectF(0, kKeys + i * kRow, width(), kRow), QColor(0x1f, 0x2b, 0x28));
-    p.setPen(sel ? accent : text); p.drawText(QRectF(6, kKeys + i * kRow, kName - 12, kRow), Qt::AlignVCenter, fontMetrics().elidedText(q(s.name), Qt::ElideRight, kName - 14));
+    p.setPen(sel ? accent : s.layerBypass ? dim : text); p.drawText(QRectF(6, kKeys + i * kRow, kName - 12, kRow), Qt::AlignVCenter, fontMetrics().elidedText(q(s.name), Qt::ElideRight, kName - 14));
     p.fillRect(b, QColor(c.red(), c.green(), c.blue(), 100)); p.setPen(QPen(sel ? accent : c, 1.2)); p.setBrush(Qt::NoBrush); p.drawRect(b);
     p.fillRect(QRectF(b.left(), b.top(), 4, b.height()), c); p.fillRect(QRectF(b.right() - 4, b.top(), 4, b.height()), c);
     if (!vel_) { const double w = k.area.width() / 88;   // floating splits, drawn as stepped lines outside the bar

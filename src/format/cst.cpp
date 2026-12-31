@@ -85,6 +85,7 @@ void decodeCst(const Cst& c, Strip& s, Known& k, Context& cx) {
     s.keyLow = num("lowNote", 0); s.keyHigh = num("highNote", 127); s.floatLow = num("lowNoteSmart", 0); s.floatHigh = num("highNoteSmart", 0);
     s.velLow = num("lowVelocity", 1); s.velHigh = num("highVelocity", 127); s.transpose = num("transpose", 0);
     if (a.get(*l, "overrideParentsKeyZone").truth()) s.keyOverride = RangeOverride::Replace;
+    s.layerBypass = a.get(*l, "bypass").truth();
     if (num("layerOverrideMode", 0)) cx.warn("A key range override mode that is not understood was kept and read as Replace");
     if (const int n = num("keyboardIndex", 0); n >= 0 && n < (int)cx.keyboards.size()) s.device = cx.keyboards[n];
     auto curve = [&](const char* key, float scale) {
@@ -140,6 +141,7 @@ void encodeCst(Cst& c, const Strip& s, const Strip& was) {
       put("lowNote", s.keyLow, was.keyLow); put("highNote", s.keyHigh, was.keyHigh); put("lowNoteSmart", s.floatLow, was.floatLow); put("highNoteSmart", s.floatHigh, was.floatHigh);
       put("lowVelocity", s.velLow, was.velLow); put("highVelocity", s.velHigh, was.velHigh); put("transpose", s.transpose, was.transpose);
       if (s.keyOverride != was.keyOverride) a.put(n, "overrideParentsKeyZone", s.keyOverride != RangeOverride::Off);
+      if (s.layerBypass != was.layerBypass) a.put(n, "bypass", s.layerBypass);
       auto graph = [&](const char* key, const Curve& now, const Curve& then, float scale, float flat) {
         if (now == then) return;
         Value v = Value::array();

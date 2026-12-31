@@ -132,7 +132,7 @@ void SlotButton::dropEvent(QDropEvent* e) { const auto p = QString::fromUtf8(e->
 namespace {
 class NameTag : public QAbstractButton {   // foot of a strip: select, rename with a double click, drag to reorder
  public:
-  NameTag(Session& s, const Strip& st, QWidget* parent) : QAbstractButton(parent), s_(s), uid_(st.uid) { setText(q(st.name)); setFixedHeight(24); setFocusPolicy(Qt::TabFocus); setAccessibleName(QObject::tr("Strip %1").arg(q(st.name))); setToolTip(QObject::tr("Click selects, double click renames, drag reorders")); }
+  NameTag(Session& s, const Strip& st, QWidget* parent) : QAbstractButton(parent), s_(s), uid_(st.uid) { setObjectName("nameTag"); setText(q(st.name)); setFixedHeight(24); setFocusPolicy(Qt::StrongFocus); setAccessibleName(QObject::tr("Strip %1").arg(q(st.name))); setToolTip(QObject::tr("Click selects, double click renames, drag reorders")); }
   void rename() {
     auto* s = findStrip(s_.root(), uid_); if (!s) return;
     auto* e = new QLineEdit(q(s->name), this); e->setObjectName("rename"); e->setGeometry(rect()); e->selectAll(); e->show(); e->setFocus();
@@ -146,8 +146,10 @@ class NameTag : public QAbstractButton {   // foot of a strip: select, rename wi
   }
   void mousePressEvent(QMouseEvent* e) override { press_ = e->pos(); s_.selectStrip(uid_); }
   void mouseDoubleClickEvent(QMouseEvent*) override { rename(); }
-  void keyPressEvent(QKeyEvent* e) override { if (e->key() == Qt::Key_F2) rename(); else if (e->key() == Qt::Key_Return || e->key() == Qt::Key_Space) s_.selectStrip(uid_); else QAbstractButton::keyPressEvent(e); }
+  void keyPressEvent(QKeyEvent* e) override { if (e->key() == Qt::Key_F2) rename(); else if (e->key() == Qt::Key_Return || e->key() == Qt::Key_Space) s_.selectStrip(uid_); else if (e->key() == Qt::Key_Left || e->key() == Qt::Key_Right) beside(e->key() == Qt::Key_Right ? 1 : -1); else QAbstractButton::keyPressEvent(e); }
   void mouseMoveEvent(QMouseEvent* e) override { if (!(e->buttons() & Qt::LeftButton) || (e->pos() - press_).manhattanLength() < 10) return; auto* d = new QDrag(this); auto* m = new QMimeData; m->setData(kStripMime, QByteArray::fromStdString(uid_)); d->setMimeData(m); d->setPixmap(grab()); d->exec(Qt::MoveAction); }
+ public:
+  std::function<void(int)> beside;
  private:
   Session& s_; std::string uid_; QPoint press_;
 };
@@ -156,7 +158,7 @@ class Column : public QWidget {
   Column(StripsView* v, Session& s, std::string uid) : v_(v), s_(s), uid_(std::move(uid)) { setAcceptDrops(true); setFixedWidth(94); }
  protected:
   void paintEvent(QPaintEvent*) override { QPainter p(this); auto* s = findStrip(s_.root(), uid_); const bool sel = s && s_.strip() == s; p.fillRect(rect(), sel ? QColor(0x22, 0x2f, 0x2c) : panel); p.fillRect(QRect(width() - 1, 0, 1, height()), line); if (sel) p.fillRect(QRect(0, 0, width() - 1, 2), accent); }
-  void mousePressEvent(QMouseEvent*) override { s_.selectStrip(uid_); }
+  void mousePressEvent(QMouseEvent*) override { s_.selectStrip(uid_); if (auto* n = findChild<QAbstractButton*>("nameTag")) n->setFocus(); }
   void contextMenuEvent(QContextMenuEvent* e) override {
     s_.selectStrip(uid_); auto* m = new QMenu(this); m->setAttribute(Qt::WA_DeleteOnClose);
     m->addAction(QObject::tr("Copy strip"), v_, [v = v_] { v->copySelected(); }); m->addAction(QObject::tr("Paste strip"), v_, [v = v_] { v->paste(); })->setEnabled(bool(stripClip)); m->addAction(QObject::tr("Duplicate"), v_, [v = v_] { v->duplicateSelected(); });
@@ -260,7 +262,7 @@ QWidget* StripsView::makeColumn(Node&, Strip& st) {
   l.top->setText(dbText(tops_[id])); connect(l.top, &QToolButton::clicked, this, [this, id, b = l.top] { tops_[id] = 0; b->setText(dbText(0)); });
   auto* fr = new QHBoxLayout; fr->setSpacing(4); l.fader = new ValueControl(ValueControl::FaderV, tr("Volume"), gainToPos(1)); l.fader->setMinimumHeight(110); l.fader->setFixedWidth(44); l.meter = new Meter; fr->addStretch(); fr->addWidget(l.fader); fr->addWidget(l.meter); fr->addStretch(); v->addLayout(fr, long_ ? 1 : 0);
   auto* ms = new QHBoxLayout; ms->setSpacing(4); l.mute = letter("M", tr("Mute"), theme::mute, c); l.solo = letter("S", tr("Solo"), theme::solo, c); ms->addWidget(l.mute); ms->addWidget(l.solo); if (master || st.type == StripType::Output) l.solo->hide(); v->addLayout(ms);
-  l.name = new NameTag(s_, st, c); v->addWidget(l.name);
+  l.name = new NameTag(s_, st, c); static_cast<NameTag*>(l.name)->beside = [this](int by) { stepStrip(by); }; v->addWidget(l.name);
   connect(l.fader, &ValueControl::moved, this, [this, id](float x) { s_.setGain(id, posToGain(x)); }); connect(l.pan, &ValueControl::moved, this, [this, id](float x) { s_.setPan(id, x * 2 - 1); });
   auto flip = [this, id](bool Strip::*m, StripParam p, const QString& t) { return [=, this](bool on) { s_.edit(t, [&] { if (auto* x = findStrip(s_.root(), id)) x->*m = on; }, "flip:" + t + q(id)); Mapping k; k.strip = id; k.param = p; s_.touch(k); }; };
   connect(l.mute, &QToolButton::clicked, this, flip(&Strip::mute, StripParam::Mute, tr("Mute"))); connect(l.solo, &QToolButton::clicked, this, [this, id, plain = flip(&Strip::solo, StripParam::Solo, tr("Solo"))](bool on) {
@@ -268,6 +270,11 @@ QWidget* StripsView::makeColumn(Node&, Strip& st) {
     s_.edit(tr("Solo only this strip"), [&] { std::function<void(Node&)> walk = [&](Node& n) { for (auto& x : n.strips) x->solo = x->uid == id; for (auto& k : n.children) walk(*k); }; walk(s_.root()); });
   });
   live_.push_back(l); return c;
+}
+void StripsView::stepStrip(int by) {
+  int at = -1; for (size_t i = 0; i < live_.size(); ++i) if (s_.strip() && live_[i].uid == s_.strip()->uid) at = int(i);
+  if (at < 0 || at + by < 0 || at + by >= int(live_.size())) return;
+  const Live& l = live_[size_t(at + by)]; s_.selectStrip(l.uid); area_->ensureWidgetVisible(l.name); l.name->setFocus();
 }
 void StripsView::rebuild() {
   later_.stop(); shown_ = s_.node().uid;

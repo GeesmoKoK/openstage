@@ -54,6 +54,7 @@ class StripsView : public QWidget {
   void removeSelected(); void duplicateSelected(); void copySelected(); void paste(bool alias = false);
   void moveStrip(const std::string& uid, const std::string& before);
   QWidget* column(const std::string& uid) const;
+  void stepStrip(int by);                            // selects the one beside it, in the order shown
  signals:
   void openWindow(const QString& strip, int slot);
  private:

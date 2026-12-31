@@ -230,6 +230,11 @@ static void round10() {
   mouse(e, QEvent::MouseButtonPress, e->pointAt(.5f, .5f)); CHECK(in->isEnabled() && in->value() == 64); in->setValue(100); out->setValue(64); CHECK(c.size() == 3 && std::lround(c[1].first * 127) == 100 && std::lround(c[1].second * 127) == 64); key(e, Qt::Key_Up); CHECK(out->value() == 65);
   if (qEnvironmentVariableIsSet("SHOTS")) d->grab().save(qEnvironmentVariable("SHOTS") + "/r10.png"); mouse(e, QEvent::MouseButtonPress, e->pointAt(0, 0)); CHECK(!in->isEnabled() && out->isEnabled()); d->close();
 }
+static void round11() {
+  Rig r("Bare Stage"); auto& s = r.s; r.act("instrumentStrip"); const auto a = s.strip()->uid; r.act("instrumentStrip"); const auto b = s.strip()->uid; wait(); auto tag = [&](const std::string& u) { for (auto* x : r.w.strips->column(u)->findChildren<QAbstractButton*>()) if (x->accessibleName().startsWith("Strip ")) return x; return (QAbstractButton*)nullptr; };
+  s.selectStrip(b); wait(); CHECK(tag(b)); if (!tag(b)) return; key(tag(b), Qt::Key_Left); CHECK(s.strip()->uid == a); wait(); key(tag(a), Qt::Key_Right); CHECK(s.strip()->uid == b); key(tag(b), Qt::Key_Right); CHECK(s.strip()->uid == b);
+  wait(150); QCheckBox* on = nullptr; CHECK(until([&] { on = nullptr; for (auto* c : r.w.inspector->findChildren<QCheckBox*>()) if (c->accessibleName() == "Plays") on = c; return on != nullptr; })); if (on) { CHECK(on->isChecked()); on->setChecked(false); CHECK(findStrip(s.root(), b)->layerBypass); }
+}
 static void stage() {
   Rig r("Keyboard Rig", true); auto* st = r.w.stage; r.act("modePerform"); CHECK(!r.w.patches->isVisible() && st->isVisible()); const auto kid = r.ctl(ControlType::Keyboard)->uid; const QRectF k = st->screenRect(q(kid)); const QPointF p(k.center().x(), k.bottom() - 8);
   mouse(st, QEvent::MouseButtonPress, p); CHECK(until([&] { return !r.s.engine.heldNotes(kid).empty(); })); float pk[2] = {}; CHECK(until([&] { r.s.engine.masterMeter(pk); return pk[0] > .001f; })); mouse(st, QEvent::MouseButtonRelease, p); CHECK(until([&] { return r.s.engine.heldNotes(kid).empty(); }));
@@ -262,7 +267,7 @@ static void windows() {
   std::map<QString, QString> used; for (auto* a : r.w.shortcuts->actions()) for (auto& k : a->shortcuts()) { auto& o = used[k.toString()]; if (!o.isEmpty()) { ++fails; std::printf("same key: %s %s\n", qPrintable(o), qPrintable(a->objectName())); } o = a->objectName(); } auto* np = r.w.action("newPatch"); CHECK(r.w.shortcuts->assign(np, QKeySequence("Ctrl+J")) && np->shortcut() == QKeySequence("Ctrl+J"));
 }
 int main(int argc, char** argv) {
-  static const std::vector<std::pair<const char*, void (*)()>> groups{{"patches", patchList}, {"round1", round1}, {"round2", round2}, {"round3", round3}, {"round4", round4}, {"round5", round5}, {"round6", round6}, {"round7", round7}, {"round8", round8}, {"round9", round9}, {"round10", round10}, {"stage", stage}, {"layout", layoutMode}, {"strips", strips}, {"inspectors", inspectors}, {"files", files}, {"windows", windows}};
+  static const std::vector<std::pair<const char*, void (*)()>> groups{{"patches", patchList}, {"round1", round1}, {"round2", round2}, {"round3", round3}, {"round4", round4}, {"round5", round5}, {"round6", round6}, {"round7", round7}, {"round8", round8}, {"round9", round9}, {"round10", round10}, {"round11", round11}, {"stage", stage}, {"layout", layoutMode}, {"strips", strips}, {"inspectors", inspectors}, {"files", files}, {"windows", windows}};
   qputenv("QT_QPA_PLATFORM", "offscreen"); QTemporaryDir home; for (auto [k, v] : {std::pair{"XDG_CONFIG_HOME", "/c"}, {"XDG_DATA_HOME", "/d"}}) { QDir().mkpath(home.path() + v); qputenv(k, (home.path() + v).toUtf8()); }
   QApplication app(argc, argv); app.setOrganizationName("OpenStage"); app.setApplicationName("OpenStage"); QSettings::setDefaultFormat(QSettings::IniFormat); app.setQuitOnLastWindowClosed(false);
   if (argc < 2) { std::vector<std::unique_ptr<QProcess>> ps; for (auto& g : groups) { ps.push_back(std::make_unique<QProcess>()); ps.back()->setProcessChannelMode(QProcess::ForwardedChannels); ps.back()->start(app.applicationFilePath(), {g.first}); }
