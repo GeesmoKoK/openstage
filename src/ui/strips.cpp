@@ -184,6 +184,13 @@ StripsView::StripsView(Session& s, QWidget* parent) : QWidget(parent), s_(s) {
   rebuild();
 }
 QWidget* StripsView::column(const std::string& uid) const { return area_->findChild<QWidget*>("strip:" + q(uid)); }
+void addReturn(Session& s, const std::string& strip, int bus) {
+  if (bus < 1) return;
+  auto* owner = s.ownerOf(strip); if (!owner) return;
+  for (auto* n : pathTo(s.root(), owner->uid)) for (auto& x : n->strips) if (x->type == StripType::Aux && x->input == bus) return;
+  auto a = std::make_unique<Strip>(); a->uid = newUid(); a->type = StripType::Aux; a->input = bus; a->name = QObject::tr("Bus %1").arg(bus).toStdString(); a->icon = "wave"; a->color = 1 + bus % (kSwatches - 1);
+  s.root().strips.push_back(std::move(a));
+}
 static QString inputText(const Strip& s) {
   switch (s.type) {
     case StripType::Audio: return s.inputStereo ? QObject::tr("In %1-%2").arg(s.input + 1).arg(s.input + 2) : QObject::tr("In %1").arg(s.input + 1);
@@ -197,27 +204,43 @@ QWidget* StripsView::makeColumn(Node&, Strip& st) {
   auto* v = new QVBoxLayout(c); v->setContentsMargins(5, 6, 6, 3); v->setSpacing(3); const std::string id = st.uid; const bool master = st.type == StripType::Master;
   auto slotBtn = [&](int i, const QString& role) { auto* b = new SlotButton(s_, id, i, role, c); connect(b, &SlotButton::openWindow, this, &StripsView::openWindow); v->addWidget(b); };
   auto small = [&](const QString& t) { auto* l = new QLabel(t); auto f = l->font(); f.setPixelSize(10); l->setFont(f); l->setProperty("role", "dim"); l->setAlignment(Qt::AlignCenter); l->setFixedHeight(16); v->addWidget(l); };
+  auto flat = [&](const QString& t, const QString& name, std::function<void(QMenu*, Strip&)> fill) {   // a slot with a menu that is made when it opens
+    auto* b = new QToolButton; b->setText(t); b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed); b->setFixedHeight(20); b->setStyleSheet("QToolButton{padding:0;min-height:0;font-size:11px;}"); b->setPopupMode(QToolButton::InstantPopup); b->setAccessibleName(name); b->setToolTip(name); b->setFocusPolicy(Qt::TabFocus);
+    auto* m = new QMenu(b); b->setMenu(m); connect(m, &QMenu::aboutToShow, this, [this, m, id, fill] { m->clear(); if (auto* x = findStrip(s_.root(), id)) fill(m, *x); }); return b;
+  };
+  auto put = [this, id](QMenu* m, const QString& t, const QString& step, std::function<void(Strip&)> fn, bool now = false) { auto* a = m->addAction(t, this, [=, this] { s_.edit(step, [&] { if (auto* y = findStrip(s_.root(), id)) fn(*y); }); }); a->setCheckable(now); a->setChecked(now); };
   if (!long_) {
     if (st.type == StripType::Audio || st.type == StripType::Aux || st.type == StripType::External) {
-      auto* b = new QToolButton; b->setText(inputText(st)); b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed); b->setFixedHeight(20); b->setStyleSheet("QToolButton{padding:0;min-height:0;font-size:11px;}"); b->setPopupMode(QToolButton::InstantPopup); b->setAccessibleName(tr("Input")); b->setToolTip(tr("Input")); b->setFocusPolicy(Qt::TabFocus);
-      auto* m = new QMenu(b); b->setMenu(m); v->addWidget(b);
-      connect(m, &QMenu::aboutToShow, this, [this, m, id] {
-        m->clear(); auto* x = findStrip(s_.root(), id); if (!x) return;
-        auto put = [&](const QString& t, std::function<void(Strip&)> fn) { m->addAction(t, this, [=, this] { s_.edit(tr("Change input"), [&] { if (auto* y = findStrip(s_.root(), id)) fn(*y); }); }); };
-        if (x->type == StripType::Audio) { const int n = std::max(2, s_.engine.driver() ? s_.engine.driver()->inputChannels() : 2); for (int i = 0; i < n; ++i) put(tr("Input %1").arg(i + 1), [i](Strip& y) { y.input = i; y.inputStereo = false; }); m->addSeparator(); for (int i = 0; i + 1 < n; i += 2) put(tr("Inputs %1-%2").arg(i + 1).arg(i + 2), [i](Strip& y) { y.input = i; y.inputStereo = true; }); }
-        else if (x->type == StripType::Aux) for (int i = 1; i <= 32; ++i) put(tr("Bus %1").arg(i), [i](Strip& y) { y.input = i; });
-        else { put(tr("None"), [](Strip& y) { y.midiOut.clear(); }); for (auto& p : s_.midiOutputs()) put(p, [p](Strip& y) { y.midiOut = p.toStdString(); }); }
-      });
+      v->addWidget(flat(inputText(st), tr("Input"), [this, put](QMenu* m, Strip& now) {
+        auto* x = &now; auto put1 = [&](const QString& t, std::function<void(Strip&)> fn) { put(m, t, tr("Change input"), fn); };
+        if (x->type == StripType::Audio) { const int n = std::max(2, s_.engine.driver() ? s_.engine.driver()->inputChannels() : 2); for (int i = 0; i < n; ++i) put1(tr("Input %1").arg(i + 1), [i](Strip& y) { y.input = i; y.inputStereo = false; }); m->addSeparator(); for (int i = 0; i + 1 < n; i += 2) put1(tr("Inputs %1-%2").arg(i + 1).arg(i + 2), [i](Strip& y) { y.input = i; y.inputStereo = true; }); }
+        else if (x->type == StripType::Aux) for (int i = 1; i <= 64; ++i) put1(tr("Bus %1").arg(i), [i](Strip& y) { y.input = i; });
+        else { put1(tr("None"), [](Strip& y) { y.midiOut.clear(); }); for (auto& p : s_.midiOutputs()) put1(p, [p](Strip& y) { y.midiOut = p.toStdString(); }); }
+      }));
     } else small(st.type == StripType::Instrument ? (st.aliasOf.empty() ? tr("Instrument") : tr("Shared")) : master ? tr("Master") : st.type == StripType::Output ? tr("Out %1-%2").arg(st.output + 1).arg(st.output + 2) : tr("Metronome"));
     if (st.type == StripType::Instrument || st.type == StripType::External) for (int i = 0; i <= int(st.midiFx.size()); ++i) slotBtn(100 + i, tr("MIDI effect"));
     if (st.type == StripType::Instrument) slotBtn(-1, tr("Instrument"));
     if (!master) { v->addSpacing(3); for (int i = 0; i <= int(st.audioFx.size()); ++i) slotBtn(i, tr("Audio effect")); v->addSpacing(3); }
     for (size_t i = 0; i < st.sends.size(); ++i) {
-      auto* row = new QWidget; auto* h = new QHBoxLayout(row); h->setContentsMargins(0, 0, 0, 0); h->setSpacing(2); auto* l = new QLabel(st.sends[i].bus > 0 ? tr("Bus %1").arg(st.sends[i].bus) : tr("No send")); l->setProperty("role", "dim"); h->addWidget(l, 1);
+      auto* row = new QWidget; auto* h = new QHBoxLayout(row); h->setContentsMargins(0, 0, 0, 0); h->setSpacing(2); auto* l = flat(st.sends[i].bus > 0 ? tr("Bus %1").arg(st.sends[i].bus) : tr("No send"), tr("Send %1").arg(i + 1), [this, put, id, i](QMenu* m, Strip& x) {
+        if (i >= x.sends.size()) return; const Send now = x.sends[i]; auto on = [&](const QString& t, std::function<void(Send&)> fn, bool is) { put(m, t, tr("Change send"), [=](Strip& y) { if (i < y.sends.size()) fn(y.sends[i]); }, is); };
+        put(m, tr("Remove the send"), tr("Remove a send"), [i](Strip& y) { if (i < y.sends.size()) y.sends.erase(y.sends.begin() + long(i)); }); on(tr("Mute"), [](Send& s) { s.mute = !s.mute; }, now.mute); m->addSeparator();
+        on(tr("After pan"), [](Send& s) { s.mode = SendMode::PostPan; }, now.mode == SendMode::PostPan); on(tr("After fader"), [](Send& s) { s.mode = SendMode::PostFader; }, now.mode == SendMode::PostFader); on(tr("Before fader"), [](Send& s) { s.mode = SendMode::PreFader; }, now.mode == SendMode::PreFader); m->addSeparator();
+        for (int b = 1; b <= 64; ++b) on(tr("Bus %1").arg(b), [this, id, b](Send& s) { s.bus = b; addReturn(s_, id, b); }, now.bus == b); });
+      l->setObjectName(QString("send:%1").arg(i)); h->addWidget(l, 1);
       auto* k = new ValueControl(ValueControl::Knob, tr("Send to bus %1").arg(st.sends[i].bus), gainToPos(1)); k->setFixedSize(24, 24); k->show01(gainToPos(st.sends[i].level)); h->addWidget(k); v->addWidget(row);
       connect(k, &ValueControl::moved, this, [this, id, i](float x) { s_.edit(tr("Change send"), [&] { auto* y = findStrip(s_.root(), id); if (y && i < y->sends.size()) y->sends[i].level = posToGain(x); }, QString("sendk:%1:%2").arg(q(id)).arg(i)); Mapping m; m.strip = id; m.param = StripParam::SendLevel; m.index = int(i); s_.touch(m); });
     }
-    if (!master && st.type != StripType::Output) small(st.outputIsBus ? tr("to Bus %1").arg(st.output) : tr("to Out %1-%2").arg(st.output + 1).arg(st.output + 2));
+    if (!master && st.type != StripType::Metronome && st.sends.size() < 8) {
+      auto* b = flat(tr("Send"), tr("Add a send"), [this, put, id](QMenu* m, Strip&) { for (int k = 1; k <= 64; ++k) put(m, tr("Bus %1").arg(k), tr("Add a send"), [this, id, k](Strip& y) { if (y.sends.size() < 8) { Send n; n.bus = k; y.sends.push_back(n); addReturn(s_, id, k); } }); });
+      b->setObjectName("addSend"); v->addWidget(b);
+    }
+    if (!master && st.type != StripType::Output && st.type != StripType::External) {
+      auto* b = flat(st.outputIsBus ? tr("to Bus %1").arg(st.output) : tr("to Out %1-%2").arg(st.output + 1).arg(st.output + 2), tr("Output"), [this, put, id](QMenu* m, Strip& x) {
+        for (int i = 0; i < 16; ++i) put(m, tr("Output %1-%2").arg(i * 2 + 1).arg(i * 2 + 2), tr("Change output"), [i](Strip& y) { y.outputIsBus = false; y.output = i * 2; }, !x.outputIsBus && x.output / 2 == i);
+        auto* sub = m->addMenu(tr("Bus")); for (int k = 1; k <= 64; ++k) put(sub, tr("Bus %1").arg(k), tr("Change output"), [this, id, k](Strip& y) { y.outputIsBus = true; y.output = k; addReturn(s_, id, k); }, x.outputIsBus && x.output == k); });
+      b->setObjectName("output"); v->addWidget(b);
+    }
     v->addStretch(1);
   }
   Live l{}; l.uid = id; auto* mid = new QHBoxLayout; mid->setSpacing(4);

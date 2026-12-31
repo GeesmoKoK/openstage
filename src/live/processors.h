@@ -16,6 +16,7 @@ struct PlaybackApi {                  // osg.playback; files are set through Slo
   virtual std::vector<std::pair<std::string, double>> markers() const = 0;  // name, seconds
   virtual std::string filePath() const = 0;
   virtual void locate(double seconds) = 0;
+  virtual void setMarkers(std::vector<std::pair<std::string, double>>) = 0;  // instead of those in the file; kept in the state
 };
 struct LoopbackApi {                  // osg.loopback
   virtual ~LoopbackApi() = default;
@@ -23,6 +24,7 @@ struct LoopbackApi {                  // osg.loopback
   virtual State state() const = 0;
   virtual double position() const = 0;                                    // seconds in the loop
   virtual double length() const = 0;
+  virtual std::vector<float> peaks() const = 0;                           // of the whole loop, evenly spaced
 };
 struct ChordApi {                     // osg.chord in Multi mode: every key has its own chord
   virtual ~ChordApi() = default;

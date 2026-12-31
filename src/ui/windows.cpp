@@ -23,6 +23,7 @@
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTableView>
+#include <QTableWidget>
 #include <QTextStream>
 #include <QVBoxLayout>
 #include <cmath>
@@ -83,6 +84,38 @@ MidiMonitor::MidiMonitor(Session& s, QWidget* parent) : QWidget(parent, Qt::Wind
 int MidiMonitor::rows() const { return filter_->rowCount(); }
 bool MidiMonitor::exportTo(const QString& file) const {
   QSaveFile f(file); if (!f.open(QIODevice::WriteOnly)) return false; QTextStream o(&f); for (int r = -1; r < filter_->rowCount(); ++r) { QStringList l; for (int c = 0; c < 6; ++c) l << '"' + (r < 0 ? model_->headerData(c, Qt::Horizontal, Qt::DisplayRole).toString() : filter_->index(r, c).data().toString()).replace('"', "\"\"") + '"'; o << l.join(',') << "\n"; } o.flush(); return f.commit();
+}
+
+// ---------------------------------------------------------------- assignments and mappings
+AssignmentTable::AssignmentTable(Session& s, QWidget* parent) : QWidget(parent), s_(s) {
+  auto* v = new QVBoxLayout(this); v->setContentsMargins(0, 0, 0, 0); table = new QTableWidget(0, 5); v->addWidget(table); setWhatsThis(tr("Every control with the hardware that moves it and what it does here. Click a row to change its mapping below."));
+  table->setHorizontalHeaderLabels({"", tr("Hardware"), tr("Control"), tr("Mapped to"), tr("Set in")}); table->verticalHeader()->hide(); table->verticalHeader()->setDefaultSectionSize(24); table->setEditTriggers(QAbstractItemView::NoEditTriggers); table->setSelectionBehavior(QAbstractItemView::SelectRows); table->setSelectionMode(QAbstractItemView::SingleSelection); table->setShowGrid(false); table->setAccessibleName(tr("Assignments and mappings"));
+  auto* h = table->horizontalHeader(); h->setSectionResizeMode(0, QHeaderView::Fixed); table->setColumnWidth(0, 24); for (int i = 1; i < 5; ++i) h->setSectionResizeMode(i, QHeaderView::Stretch); h->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+  connect(table, &QTableWidget::cellClicked, this, [this](int r, int) { if (auto* i = table->item(r, 1)) s_.selectControls({i->data(Qt::UserRole).toString()}); });
+  connect(&s, &Session::changed, this, [this] { if (isVisible()) fill(); }); connect(&s, &Session::selectionChanged, this, [this] { if (isVisible()) fill(); });
+  connect(&s, &Session::tick, this, [this] {
+    const size_t fresh = std::min<size_t>(s_.midiTotal - seen_, s_.midiLog.size()); seen_ = s_.midiTotal; if (!isVisible()) return;
+    for (auto l = s_.midiLog.end() - long(fresh); l != s_.midiLog.end(); ++l) for (auto& [a, when] : rows_) {
+      static const int st[] = {-1, 0xb0, 0x90, 0xe0, 0xd0, 0xc0}; const int is = l->msg.status & 0xf0;
+      if ((is == 0x80 ? 0x90 : is) == st[int(a.type)] && (!a.channel || a.channel == (l->msg.status & 15) + 1) && (a.device.empty() || a.device == l->msg.port) && (a.type == Assignment::PitchBend || a.type == Assignment::Aftertouch || a.number == l->msg.d1)) when = s_.now();
+    }
+    for (int r = 0; r < int(rows_.size()); ++r) { const QString dot = s_.now() - rows_[size_t(r)].second < 400 ? QString(QChar(0x25cf)) : QString(); if (auto* i = table->item(r, 0); i && i->text() != dot) i->setText(dot); }
+  });
+}
+void AssignmentTable::showEvent(QShowEvent*) { fill(); }
+void AssignmentTable::fill() {
+  const auto path = s_.nodePath(); const int at = table->verticalScrollBar()->value(); table->setRowCount(0); rows_.clear();
+  for (auto& c : s_.layout().controls) {
+    Node* from = nullptr; const auto* maps = effectiveMappings(path, c.uid, &from); const auto& a = c.hw; if (a.type == Assignment::None && (!maps || maps->empty())) continue;
+    const QString what[] = {QString(), tr("Controller %1").arg(a.number), c.type == ControlType::Keyboard ? tr("All keys") : tr("Key %1").arg(noteName(a.number)), tr("Pitch bend"), tr("Aftertouch"), tr("Program %1").arg(a.number + 1)};
+    const QString hw = a.type == Assignment::None ? tr("Not assigned") : tr("%1, %2, %3").arg(what[int(a.type)], a.device.empty() ? tr("all devices") : q(a.device), a.channel ? tr("channel %1").arg(a.channel) : tr("all channels"));
+    for (size_t k = 0; k < std::max<size_t>(1, maps ? maps->size() : 0); ++k) {
+      const int r = table->rowCount(); table->insertRow(r); const bool is = maps && k < maps->size(); const QString cells[] = {{}, hw, q(c.name), is ? s_.mappingName((*maps)[k]) : tr("Not mapped"), is && from ? q(from->name) : QString()};
+      for (int i = 0; i < 5; ++i) { auto* t = new QTableWidgetItem(cells[i]); t->setToolTip(cells[i]); t->setData(Qt::UserRole, q(c.uid)); if (!i) { t->setForeground(theme::accent); t->setTextAlignment(Qt::AlignCenter); } table->setItem(r, i, t); }
+      rows_.push_back({a, -1000}); if (s_.controls().contains(q(c.uid)) && !k) table->selectRow(r);
+    }
+  }
+  table->verticalScrollBar()->setValue(at);
 }
 
 // ---------------------------------------------------------------- settings

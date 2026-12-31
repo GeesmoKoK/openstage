@@ -102,7 +102,7 @@ struct Assignment {                 // hardware input of a screen control
   enum Type { None, Cc, Note, PitchBend, Aftertouch, Program } type = None;
   int number = 0;
   enum Mode { Absolute, RelativeTwos, RelativeSign, RelativeOffset, Single, Alternating, Momentary } mode = Absolute;
-  bool thruAuto = true;
+  bool thruAuto = true, thruAlways = false;   // does the message also reach the strips: by its kind, always, or (both false) never
   std::string feedbackPort;         // send value to
 };
 

@@ -52,7 +52,7 @@ MIDI FX (arpeggiator, chord trigger, modifier, note repeat, randomiser, scripter
 recording, MIDI, view, sampler), customisable shortcuts, templates, undo/redo, autosave.
 **Shortcuts** (Cmd = Ctrl off macOS): new patch Alt+Ctrl+N, set Alt+Ctrl+S, import Ctrl+I, export Ctrl+E, previous/next patch Ctrl+Up/Down,
 previous/next set Ctrl+Left/Right, audio strip Alt+Ctrl+A, instrument Alt+Ctrl+I, signal flow Alt+Ctrl+F, set from selection Alt+Shift+Ctrl+S,
-panic Meta+P, tap Meta+T, mute Meta+M, record Meta+R, play Space, tuner Ctrl+T, settings Ctrl+Comma, MIDI monitor Shift+Ctrl+M,
+panic Meta+P, tap Meta+T, mute Meta+M, record Meta+R, play Space, tuner Ctrl+T, settings Ctrl+Comma, assignments and mappings Shift+Ctrl+M, workspace Shift+Ctrl+W, MIDI monitor Alt+Ctrl+M,
 group Shift+Ctrl+G, import layout Meta+Ctrl+O, export Meta+Shift+Ctrl+S. Full screen: arrows, P panic, M mute.
 
 ## File format (observed)

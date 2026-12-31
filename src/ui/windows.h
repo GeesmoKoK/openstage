@@ -5,7 +5,7 @@
 #include "look.h"
 #include "session.h"
 
-class QTableView; class QLineEdit; class QComboBox; class QPushButton; class QLabel; class QTabWidget;
+class QTableView; class QTableWidget; class QLineEdit; class QComboBox; class QPushButton; class QLabel; class QTabWidget;
 namespace osg::ui {
 
 class TunerWindow : public QWidget {
@@ -29,6 +29,19 @@ class MidiMonitor : public QWidget {
  private:
   class Model; class Filter;
   Model* model_; Filter* filter_; Session& s_;
+};
+
+// What every hardware control does at the selected level: one row for each mapping. In Edit mode, in the place of the stage.
+class AssignmentTable : public QWidget {
+  Q_OBJECT
+ public:
+  explicit AssignmentTable(Session&, QWidget* parent = nullptr);
+  QTableWidget* table;
+ protected:
+  void showEvent(QShowEvent*) override;
+ private:
+  void fill();
+  Session& s_; std::vector<std::pair<Assignment, qint64>> rows_; uint64_t seen_ = 0;   // when it last moved
 };
 
 class SettingsDialog : public QDialog {

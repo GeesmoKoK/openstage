@@ -21,7 +21,9 @@
 #include <QScrollArea>
 #include <QVBoxLayout>
 #include <cmath>
+#include <cstring>
 #include "audio/plugin_editor.h"
+#include "controls.h"
 #include "live/processors.h"
 #include "sonora/dsp_api.h"
 #include "sonora/processor_registry.h"
@@ -41,7 +43,7 @@ QStringList valueNames(const std::string& id, const std::string& param) {
     {"sonora.rotary/Speed", "Stopped|Slow|Fast"}, {"sonora.piano/Type", "Piano|Electric"}, {"sonora.autotune/Key", "C|C#|D|D#|E|F|F#|G|G#|A|A#|B"}, {"sonora.autotune/Scale", "Chromatic|Major|Minor|Harmonic minor|Major pentatonic|Minor pentatonic|Dorian|Mixolydian|Blues|Own notes"},
     {"sonora.vocoder/Carrier", "Saw inside|Side chain|Noise"}, {"sonora.synth/Arp Mode", "Up|Down|Up and down|Random|As played"}, {"sonora.organ/Perc Harmonic", "2nd|3rd"}, {"sonora.organ/Perc Decay", "Fast|Slow"}, {"sonora.filter/Mode", "Low 12|Low 24|High 12|High 24|Band|Notch|Peak|All-pass|Ladder"},
     {"sonora.testtone/Waveform", "Sine|Square|Saw|Triangle|Sweep|White|Pink|Brown|Impulse|Silence"}, {"sonora.noisegen/Color", "White|Pink|Brown|Blue"}, {"sonora.metronome/Sound", "Click|Wood|Hat|Beep"}, {"sonora.spectrum/Channel", "Mid|Left|Right|Side"},
-    {"osg.playback/Snap", "Off|Beat|Bar|Cycle|Marker"}, {"osg.playback/Play From", "Start|Where it stopped"}, {"osg.playback/Keys", "Off|Any key plays|Keys pick markers"}, {"osg.loopback/Mode", "Overdub|Replace"}, {"osg.loopback/Play From", "Start|Where it stopped"},
+    {"osg.playback/Snap", "Off|Beat|Bar|Cycle|Marker"}, {"osg.playback/Play From", "Start|Where it stopped|Current marker"}, {"osg.playback/Keys", "Off|Any key plays|Keys pick markers"}, {"osg.loopback/Mode", "Overdub|Replace"}, {"osg.loopback/Play From", "Start|Where it stopped"},
     {"osg.random/Event", "Velocity|Note|Timing|Pitch bend|Aftertouch|Controller"}, {"osg.random/Direction", "Both|Up|Down"}, {"osg.arp/Order", "Up|Down|Up and down|Down and up|Outside in|Random|As played|Chord"}, {"osg.velocity/Mode", "Compress|Add and scale|Range"}, {"osg.chord/Mode", "One chord|A chord per key"}, {"osg.arp/Start On", "The key|The next step"}, {"osg.transpose/Root", "C|C#|D|D#|E|F|F#|G|G#|A|A#|B"}};
   const char* n = v.value(key); return n ? t(n) : QStringList();
 }
@@ -108,6 +110,49 @@ class DynGraph : public QWidget {        // level in -> level out for compressor
  private:
   std::string id_; std::shared_ptr<sonora::Processor> p_;
 };
+// The file or loop of a playback or loopback with the playhead; a click goes there, the menu edits the markers.
+class WaveView : public QWidget {
+ public:
+  WaveView(Session& s, std::string strip, int slot, std::shared_ptr<sonora::Processor> p) : s_(s), strip_(std::move(strip)), slot_(slot), p_(std::move(p)), file_(dynamic_cast<PlaybackApi*>(p_.get())), loop_(dynamic_cast<LoopbackApi*>(p_.get())) {
+    setObjectName("waveform"); setMinimumSize(480, 150); setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed); setAccessibleName(tr("Waveform")); if (file_) setWhatsThis(tr("Click to go to a place in the file. Right click to add, rename or remove markers."));
+  }
+ protected:
+  QSize sizeHint() const override { return {560, 150}; }
+  void paintEvent(QPaintEvent*) override {
+    QPainter p(this); p.setRenderHint(QPainter::Antialiasing); const double len = file_ ? file_->length() : loop_->length(), at = file_ ? file_->position() : loop_->position();
+    ScreenControl c = defaultControl(ControlType::Waveform); c.x = c.y = 0; c.w = float(width()); c.h = float(height() - 38); ControlView v; v.color = accent; v.textColor = text; v.pos = len > 0 ? std::clamp(at / len, 0., 1.) : 0;
+    if (file_) { v.peaks = filePeaks(file_->filePath()); v.text = QFileInfo(q(file_->filePath())).fileName(); } else { if (len > 0) v.peaks = std::make_shared<const std::vector<float>>(loop_->peaks()); v.text = tr("Nothing recorded"); }
+    const auto marks = file_ ? file_->markers() : decltype(file_->markers()){}; for (auto& m : marks) v.marks.push_back(len > 0 ? m.second / len : 0);
+    paintControl(p, c, v); auto f = font(); f.setPixelSize(11); p.setFont(f); p.setPen(on); const QFontMetrics fm(f);
+    for (size_t i = 0; i < marks.size(); ++i) { const double x = v.marks[i] * width(), to = i + 1 < marks.size() ? v.marks[i + 1] * width() : width(); p.drawText(QRectF(x + 2, height() - 36, to - x - 4, 16), Qt::AlignVCenter | Qt::AlignLeft, fm.elidedText(q(marks[i].first), Qt::ElideRight, int(to - x - 4))); }
+    static const char* states[] = {QT_TR_NOOP("Empty"), QT_TR_NOOP("Waiting"), QT_TR_NOOP("Recording"), QT_TR_NOOP("Playing"), QT_TR_NOOP("Overdubbing"), QT_TR_NOOP("Stopped")};
+    p.setPen(text); p.drawText(QRectF(2, height() - 19, width() - 4, 18), Qt::AlignVCenter | Qt::AlignLeft, tr("%1 of %2").arg(time(at), time(len))); p.setPen(dim); p.drawText(QRectF(2, height() - 19, width() - 4, 18), Qt::AlignVCenter | Qt::AlignRight, (loop_ ? QObject::tr(states[loop_->state()]) + "   " : QString()) + tr("%1 BPM").arg(s_.engine.tempo(), 0, 'f', 1));
+  }
+  void mousePressEvent(QMouseEvent* e) override { if (e->button() == Qt::LeftButton) go(e->position().x()); }
+  void mouseMoveEvent(QMouseEvent* e) override { if (e->buttons() & Qt::LeftButton) go(e->position().x()); }
+  void contextMenuEvent(QContextMenuEvent* e) override {
+    if (!file_ || file_->length() <= 0) return;
+    double t = place(e->pos().x()); const auto marks = file_->markers(); int near = -1; for (size_t i = 0; i < marks.size(); ++i) if (marks[i].second <= t) near = int(i);   // the closest one to the left
+    auto val = [&](const char* name) { for (int i = 0; i < p_->paramCount(); ++i) if (const auto k = p_->paramInfo(i); !std::strcmp(k.name, name)) return p_->getParam(k.id); return 0.f; };
+    if (val("Sync") > .5f) { const double tempo = val("File Tempo"), beat = 60 / std::max(1., tempo > 0 ? tempo : s_.engine.tempo()); t = std::floor(t / beat + 1e-6) * beat; }
+    auto* m = new QMenu(this); m->setObjectName("markerMenu"); m->setAttribute(Qt::WA_DeleteOnClose);
+    m->addAction(tr("Add marker"), this, [=, this] { auto k = marks; k.push_back({tr("Marker %1").arg(marks.size() + 1).toStdString(), t}); put(tr("Add a marker"), k); });
+    auto* r = m->addAction(tr("Rename marker..."), this, [=, this] { auto* in = new QInputDialog(this); in->setAttribute(Qt::WA_DeleteOnClose); in->setWindowTitle(tr("Rename marker")); in->setLabelText(tr("Name:")); in->setTextValue(q(marks[size_t(near)].first)); connect(in, &QInputDialog::textValueSelected, this, [=, this](const QString& n) { auto k = marks; k[size_t(near)].first = n.trimmed().toStdString(); put(tr("Rename a marker"), k); }); in->open(); });
+    auto* d = m->addAction(tr("Remove marker"), this, [=, this] { auto k = marks; k.erase(k.begin() + near); put(tr("Remove a marker"), k); }); auto* all = m->addAction(tr("Remove all markers"), this, [this] { put(tr("Remove all markers"), {}); });
+    r->setEnabled(near >= 0); d->setEnabled(near >= 0); all->setEnabled(!marks.empty()); m->popup(e->globalPos());
+  }
+ private:
+  static QString time(double s) { const int t = int(s * 10); return QString("%1:%2.%3").arg(t / 600).arg(t / 10 % 60, 2, 10, QChar('0')).arg(t % 10); }
+  double place(double x) const { return std::clamp(x / std::max(1, width()), 0., 1.) * file_->length(); }
+  void go(double x) { if (file_ && file_->length() > 0) { file_->locate(place(x)); update(); } }
+  void put(const QString& name, const std::vector<std::pair<std::string, double>>& m) {
+    auto state = [this] { Bytes b(p_->saveState(nullptr, 0)); p_->saveState(b.data(), b.size()); return b; };
+    if (auto* y = s_.slot(strip_, slot_)) y->state = state();   // so that undo has something to come back to
+    s_.edit(name, [&] { file_->setMarkers(m); if (auto* y = s_.slot(strip_, slot_)) y->state = state(); });
+  }
+  Session& s_; const std::string strip_; const int slot_; std::shared_ptr<sonora::Processor> p_; PlaybackApi* file_; LoopbackApi* loop_;
+};
+bool pressOnly(const std::string& id, const QString& n) { return id == "osg.playback" ? n == "Next Marker" || n == "Previous Marker" || n == "Return To Start" : id == "osg.loopback" && n == "Clear"; }
 }  // namespace
 
 PluginWindow::PluginWindow(Session& s, const QString& strip, int slot, QWidget* parent) : QWidget(parent, Qt::Tool), s_(s), strip_(strip), slot_(slot) { setAttribute(Qt::WA_DeleteOnClose); setObjectName("pluginWindow"); build(); }
@@ -122,6 +167,8 @@ QWidget* PluginWindow::paramWidget(const sonora::ParamInfo& pi, const QString& s
   const auto names = pi.stepped ? valueNames(id_, pi.name) : QStringList(); const QString on = QString("param:%1").arg(id);
   if (!names.isEmpty()) {
     auto* c = new QComboBox; c->addItems(names); c->setAccessibleName(full); c->setObjectName(on); v->addWidget(c); v->addWidget(title()); v->addStretch(); connect(c, &QComboBox::activated, this, [=, this](int i) { s_.setParam(st, slot_, id, pi.min + i); }); live_.push_back([=] { if (!c->view()->isVisible()) c->setCurrentIndex(int(std::lround(proc->getParam(id) - pi.min))); });
+  } else if (pressOnly(id_, full)) {   // an action, not a setting: nothing for the document to keep
+    auto* b = new QPushButton(shown); b->setAccessibleName(full); b->setObjectName(on); b->setFocusPolicy(Qt::TabFocus); v->addWidget(b); v->addStretch(); connect(b, &QPushButton::clicked, this, [=, this] { proc->setParam(id, pi.max); Mapping m; m.kind = Mapping::Plugin; m.strip = st; m.slot = slot_; m.paramId = id; s_.touch(m); });
   } else if (pi.stepped && pi.max - pi.min == 1) {
     auto* b = new QPushButton(shown); b->setCheckable(true); b->setAccessibleName(full); b->setObjectName(on); b->setFocusPolicy(Qt::TabFocus); v->addWidget(b); v->addStretch(); connect(b, &QPushButton::clicked, this, [=, this](bool x) { s_.setParam(st, slot_, id, x ? pi.max : pi.min); }); live_.push_back([=] { b->setChecked(proc->getParam(id) > pi.min + .5f); });
   } else {
@@ -155,6 +202,7 @@ void PluginWindow::build() {
     connect(b, &QPushButton::clicked, this, [this, sampler] { const auto f = QFileDialog::getOpenFileName(this, {}, sampler ? QSettings().value("sampler/dir").toString() : QString(), sampler ? tr("Samples (*.sfz *.sf2 *.wav)") : tr("Audio (*.wav *.aif *.aiff *.flac *.mp3 *.ogg)")); if (!f.isEmpty()) loadFile(f); });
     live_.push_back([this, st] { if (auto* y = s_.slot(st, slot_)) file_->setText(y->file.empty() ? tr("No file") : QFileInfo(q(y->file)).fileName()); });
   }
+  if (dynamic_cast<PlaybackApi*>(raw) || dynamic_cast<LoopbackApi*>(raw)) { auto* w = new WaveView(s_, st, slot_, proc_); bv->addWidget(w); live_.push_back([w] { w->update(); }); }
   if (auto* sc = dynamic_cast<ScriptApi*>(raw)) {
     auto* e = new QPlainTextEdit(q(sc->script())); e->setObjectName("script"); e->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont)); e->setMinimumSize(520, 240); e->setAccessibleName(tr("Script")); bv->addWidget(e, 1); auto* run = new QPushButton(tr("Run script")); auto* err = new QLabel; err->setProperty("role", "warn"); auto* row = new QHBoxLayout; row->addWidget(run); row->addWidget(err, 1); bv->addLayout(row); log_ = new QPlainTextEdit; log_->setReadOnly(true); log_->setMaximumHeight(80); log_->setMaximumBlockCount(500); bv->addWidget(log_);
     connect(run, &QPushButton::clicked, this, [this, e, sc, st] { const auto t = e->toPlainText().toStdString(); s_.edit(tr("Change script"), [&] { if (auto* y = s_.slot(st, slot_)) y->state.assign(t.begin(), t.end()); }); sc->setScript(t); });
@@ -165,14 +213,16 @@ void PluginWindow::build() {
   // Parameters that share a first word three times over (or a numbered word twice) make a group.
   std::map<QString, int> count; const int n = proc_->paramCount(); auto word = [](const QString& t) { const int i = t.indexOf(' '); return i > 0 ? t.left(i) : QString(); };
   for (int i = 0; i < n; ++i) ++count[word(QString::fromUtf8(proc_->paramInfo(i).name))];
-  std::vector<std::pair<QString, std::vector<sonora::ParamInfo>>> groups{{tr("Main"), {}}};
-  for (int i = 0; i < std::min(n, 400); ++i) { const auto p = proc_->paramInfo(i); const QString w = word(QString::fromUtf8(p.name)); const bool grp = !w.isEmpty() && count[w] >= (w.back().isDigit() ? 2 : 3); const QString g = grp ? w : tr("Main"); auto it = std::find_if(groups.begin(), groups.end(), [&](auto& k) { return k.first == g; }); if (it == groups.end()) { groups.push_back({g, {}}); it = groups.end() - 1; } it->second.push_back(p); }
+  std::vector<std::pair<QString, std::vector<sonora::ParamInfo>>> groups{{tr("Transport"), {}}, {tr("Main"), {}}};   // the buttons of a player come first, in one row
+  static const QStringList transport{"Return To Start", "Play", "Record", "Cycle", "Previous Marker", "Next Marker", "Undo", "Clear"}; const bool player = id_ == "osg.playback" || id_ == "osg.loopback";
+  for (int i = 0; i < std::min(n, 400); ++i) { const auto p = proc_->paramInfo(i); const QString w = word(QString::fromUtf8(p.name)); const bool grp = !w.isEmpty() && count[w] >= (w.back().isDigit() ? 2 : 3); const QString g = player && transport.contains(QString::fromUtf8(p.name)) ? tr("Transport") : grp ? w : tr("Main"); auto it = std::find_if(groups.begin(), groups.end(), [&](auto& k) { return k.first == g; }); if (it == groups.end()) { groups.push_back({g, {}}); it = groups.end() - 1; } it->second.push_back(p); }
+  std::sort(groups[0].second.begin(), groups[0].second.end(), [](auto& a, auto& b) { return transport.indexOf(QString::fromUtf8(a.name)) < transport.indexOf(QString::fromUtf8(b.name)); });
   auto* flow = new QGridLayout; flow->setSpacing(8); int row = 0, col = 0; const bool many = groups.size() > 6;
   if (id_ == "sonora.comp" || id_ == "sonora.gate" || id_ == "sonora.limiter") { auto* g = new DynGraph(id_, proc_); flow->addWidget(g, 0, 0, Qt::AlignTop); live_.push_back([g] { g->update(); }); col = 1; }
   for (auto& [name, ps] : groups) {
     if (ps.empty()) continue;
     auto* box = new QGroupBox(name); auto* g = new QGridLayout(box); g->setSpacing(6); g->setContentsMargins(6, 10, 6, 4); const bool bars = name == "Drawbar"; const int per = bars ? 9 : many ? 6 : 8; int k = 0;
-    for (auto& p : ps) { const QString full = QString::fromUtf8(p.name); g->addWidget(paramWidget(p, name == tr("Main") ? full : full.mid(name.size() + 1), bars), k / per, k % per); ++k; }
+    for (auto& p : ps) { const QString full = QString::fromUtf8(p.name); g->addWidget(paramWidget(p, name == tr("Main") || name == tr("Transport") ? full : full.mid(name.size() + 1), bars), k / per, k % per); ++k; }
     g->setColumnStretch(per, 1); const bool wide = int(ps.size()) > per || !many; flow->addWidget(box, row, col, 1, wide && many ? 2 : 1); if (many && !wide && col == 0) col = 1; else { col = 0; ++row; }
   }
   bv->addLayout(flow); bv->addStretch(); auto* sc = new QScrollArea; sc->setWidget(body); sc->setWidgetResizable(true); v->addWidget(sc, 1);

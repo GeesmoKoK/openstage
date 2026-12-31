@@ -704,7 +704,10 @@ struct LiveEngine::Impl : AudioCallback {
         case Assignment::Program: if (st != 0xC0 || i.d1 != h.number) continue; raw = 1; break;
         default: continue;
       }
-      known = true; taken |= !h.thruAuto || c.mapped;
+      known = true;
+      // Automatic: what plays an instrument goes on to it even when the control is mapped; other controllers stop here.
+      const bool plays = h.type == Assignment::PitchBend || h.type == Assignment::Aftertouch || (h.type == Assignment::Cc && (h.number == 1 || h.number == 7 || h.number == 10 || h.number == 11 || h.number == 64));
+      taken |= !h.thruAlways && (!h.thruAuto || (!plays && (c.mapped || h.type == Assignment::Cc)));
       CtlState& s = *c.st; const float was = s.hw, cur = value(c); float x = raw, hwNow = raw; bool press = raw >= 0.5f && was < 0.5f;
       auto relative = [&](int d) { x = std::clamp(cur + d / 127.f, 0.f, 1.f); hwNow = x; };
       const int d2 = i.d2; bool jump = note || c.type == ControlType::Button || c.type == ControlType::DrumPad || c.type == ControlType::FootSwitch || c.type == ControlType::Sustain;

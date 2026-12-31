@@ -18,6 +18,7 @@
 #include <QScrollArea>
 #include <QSplitter>
 #include <QStackedWidget>
+#include <QTabBar>
 #include <QStandardPaths>
 #include "format/concert_file.h"
 #include "form.h"
@@ -42,8 +43,10 @@ MainWindow::MainWindow(Session& s, QWidget* parent) : QMainWindow(parent), s_(s)
   shortcuts = new Shortcuts(this); stage = new Workspace(s); patches = new PatchList(s); strips = new StripsView(s); inspector = new Inspector(s); layoutInspector = new LayoutInspector(s); palette = new Palette(s);
   makeActions(); makeMenus();
   scroll_ = new QScrollArea; scroll_->setWidget(stage); scroll_->setWidgetResizable(true); scroll_->setAlignment(Qt::AlignCenter); scroll_->setFocusPolicy(Qt::NoFocus);
+  middle_ = new QWidget; auto* mv = new QVBoxLayout(middle_); mv->setContentsMargins(0, 0, 0, 0); mv->setSpacing(0); tabs_ = new QTabBar; tabs_->addTab(tr("Workspace")); tabs_->addTab(tr("Assignments and mappings")); tabs_->setDrawBase(false); tabs_->setExpanding(false); tabs_->setFocusPolicy(Qt::TabFocus); table_ = new AssignmentTable(s); table_->hide(); mv->addWidget(tabs_); mv->addWidget(scroll_, 1); mv->addWidget(table_, 1);
+  connect(tabs_, &QTabBar::currentChanged, this, [this] { arrange(); });
   left_ = new QStackedWidget; left_->addWidget(patches); left_->addWidget(layoutInspector); bottom_ = new QStackedWidget; bottom_->addWidget(inspector); bottom_->addWidget(palette);
-  down_ = new QSplitter(Qt::Vertical); down_->addWidget(scroll_); down_->addWidget(bottom_); down_->setStretchFactor(0, 1); down_->setSizes({520, 290}); down_->setChildrenCollapsible(false);
+  down_ = new QSplitter(Qt::Vertical); down_->addWidget(middle_); down_->addWidget(bottom_); down_->setStretchFactor(0, 1); down_->setSizes({520, 290}); down_->setChildrenCollapsible(false);
   across_ = new QSplitter; across_->addWidget(left_); across_->addWidget(down_); across_->addWidget(strips); across_->setStretchFactor(1, 1); across_->setSizes({250, 900, 300}); across_->setChildrenCollapsible(false);
   auto* c = new QWidget; auto* v = new QVBoxLayout(c); v->setContentsMargins(0, 0, 0, 0); v->setSpacing(0); bar_ = makeBar(); v->addWidget(bar_); v->addWidget(across_, 1); help_ = new QLabel; help_->setObjectName("help"); help_->setFixedHeight(24); v->addWidget(help_); setCentralWidget(c);
   palette->addTools({action("alignLeft"), action("alignCentre"), action("alignRight"), action("alignTop"), action("alignMiddle"), action("alignBottom"), action("spreadAcross"), action("spreadDown"), nullptr, action("group"), action("ungroup"), action("lift"), action("stamp"), nullptr, action("learn"), action("duplicate"), action("delete")});
@@ -95,7 +98,8 @@ void MainWindow::makeActions() {
   int k = 0; for (auto& [id, t, keys, ic, h] : md) { const int m = k++; check(id, t, keys, false, [this, m] { setMode(Mode(m)); }, ic, h); }
   check("showInspector", tr("&Inspectors"), "Ctrl+5", true, [this] { arrange(); }); check("showStrips", tr("&Channel strips"), "Ctrl+6", true, [this] { arrange(); }); check("showStage", tr("&Workspace"), "Ctrl+7", true, [this] { arrange(); }); check("signalFlow", tr("&Signal flow strips"), "Alt+Ctrl+F", false, [this](bool on) { strips->findChild<QToolButton*>("flowButton")->setChecked(on); }); check("longFaders", tr("L&ong faders"), "", false, [this](bool on) { strips->findChild<QToolButton*>("longFaders")->setChecked(on); });
   connect(strips->findChild<QToolButton*>("flowButton"), &QToolButton::toggled, action("signalFlow"), &QAction::setChecked); connect(strips->findChild<QToolButton*>("longFaders"), &QToolButton::toggled, action("longFaders"), &QAction::setChecked);
-  check("midiMonitor", tr("&MIDI monitor"), "Shift+Ctrl+M", false, [this](bool on) { if (!monitor_) { monitor_ = new MidiMonitor(s_, this); monitor_->installEventFilter(this); } monitor_->setVisible(on); if (on) monitor_->raise(); }); check("tuner", tr("&Tuner"), "Ctrl+T", false, [this](bool on) { showTuner(on); }, "tuner", tr("Opens the tuner and silences the outputs."));
+  add("showWorkspace", tr("Select the &workspace tab"), "Shift+Ctrl+W", [this] { if (mode_ != EditMode) setMode(EditMode); tabs_->setCurrentIndex(0); }); add("showMappings", tr("Select the &assignments and mappings tab"), "Shift+Ctrl+M", [this] { if (mode_ != EditMode) setMode(EditMode); if (!action("showStage")->isChecked()) action("showStage")->trigger(); tabs_->setCurrentIndex(1); });
+  check("midiMonitor", tr("&MIDI monitor"), "Alt+Ctrl+M", false, [this](bool on) { if (!monitor_) { monitor_ = new MidiMonitor(s_, this); monitor_->installEventFilter(this); } monitor_->setVisible(on); if (on) monitor_->raise(); }); check("tuner", tr("&Tuner"), "Ctrl+T", false, [this](bool on) { showTuner(on); }, "tuner", tr("Opens the tuner and silences the outputs."));
   group = tr("Perform");
   add("nextPatch", tr("&Next patch"), "Ctrl+Down", [this] { patches->step(1); }); add("prevPatch", tr("&Previous patch"), "Ctrl+Up", [this] { patches->step(-1); }); add("nextSet", tr("Next s&et"), "Ctrl+Right", [this] { patches->stepSet(1); }); add("prevSet", tr("Previous se&t"), "Ctrl+Left", [this] { patches->stepSet(-1); });
   check("play", tr("P&lay or stop"), "Space", false, [this] { s_.engine.perform(Action::PlayStop); }, "play", tr("Starts and stops the transport, playbacks and synced effects.")); check("record", tr("&Record"), "Meta+R", false, [this] { s_.engine.perform(Action::Record); }, "record", tr("Records what goes to the outputs into a file.")); check("metronome", tr("&Metronome"), "Meta+K", false, [this] { s_.engine.perform(Action::Metronome); }, "metro", tr("Clicks at the concert's tempo."));
@@ -109,7 +113,7 @@ void MainWindow::makeMenus() {
   for (auto* i : {"", "save", "saveAs", "revert", "", "importPatch", "exportPatch", "importLayout", "exportLayout", "", "settings", "shortcutsWindow", "", "quit"}) if (*i) f->addAction(action(i)); else f->addSeparator();
   auto* e = menu(tr("&Edit"), {"undo", "redo", "", "copy", "paste", "duplicate", "delete", "selectAll", "", "rename", "find"}); connect(e, &QMenu::aboutToShow, this, [this] { const auto u = s_.undoName(), d = s_.redoName(); action("undo")->setText(u.isEmpty() ? tr("&Undo") : tr("&Undo: %1").arg(u)); action("redo")->setText(d.isEmpty() ? tr("&Redo") : tr("&Redo: %1").arg(d)); });
   menu(tr("&Concert"), {"newPatch", "newSet", "setFromSelection", "combine", "moveAgain", "skip", "numberPatches", "", "audioStrip", "instrumentStrip", "addStrips", "sounds", "", "saveValues", "compare"}); menu(tr("&Layout"), {"group", "ungroup", "keepGroup", "", "alignLeft", "alignCentre", "alignRight", "alignTop", "alignMiddle", "alignBottom", "spreadAcross", "spreadDown", "", "lift", "stamp", "", "learn"});
-  menu(tr("&View"), {"modeLayout", "modeEdit", "modePerform", "modeFull", "", "showInspector", "showStrips", "showStage", "signalFlow", "longFaders", "", "midiMonitor", "tuner"}); menu(tr("&Perform"), {"prevPatch", "nextPatch", "prevSet", "nextSet", "", "play", "record", "metronome", "tap", "", "masterMute", "panic"}); menu(tr("&Help"), {"about"});
+  menu(tr("&View"), {"modeLayout", "modeEdit", "modePerform", "modeFull", "", "showInspector", "showStrips", "showStage", "signalFlow", "longFaders", "", "showWorkspace", "showMappings", "", "midiMonitor", "tuner"}); menu(tr("&Perform"), {"prevPatch", "nextPatch", "prevSet", "nextSet", "", "play", "record", "metronome", "tap", "", "masterMute", "panic"}); menu(tr("&Help"), {"about"});
 }
 
 // ---------------------------------------------------------------- toolbar
@@ -153,7 +157,7 @@ void MainWindow::setMode(Mode m) {
 }
 void MainWindow::arrange() {
   const bool edit = mode_ == EditMode, lay = mode_ == LayoutMode, work = edit || lay, ins = action("showInspector")->isChecked(), st = action("showStage")->isChecked() || !work;
-  left_->setCurrentIndex(lay); bottom_->setCurrentIndex(lay); left_->setVisible(edit || (lay && ins)); bottom_->setVisible(lay || (edit && (ins || !st))); strips->setVisible(edit && action("showStrips")->isChecked()); scroll_->setVisible(st); if (!lay && !scroll_->widgetResizable()) { palette->zoom->setCurrentIndex(0); scroll_->setWidgetResizable(true); }
+  left_->setCurrentIndex(lay); bottom_->setCurrentIndex(lay); left_->setVisible(edit || (lay && ins)); bottom_->setVisible(lay || (edit && (ins || !st))); strips->setVisible(edit && action("showStrips")->isChecked()); middle_->setVisible(st); tabs_->setVisible(edit); scroll_->setVisible(!edit || !tabs_->currentIndex()); table_->setVisible(edit && tabs_->currentIndex()); if (!lay && !scroll_->widgetResizable()) { palette->zoom->setCurrentIndex(0); scroll_->setWidgetResizable(true); }
   bar_->setVisible(mode_ != FullMode); menuBar()->setVisible(mode_ != FullMode); help_->setVisible(mode_ != FullMode && QSettings().value("view/help", true).toBool());
 }
 bool MainWindow::eventFilter(QObject* o, QEvent* e) {

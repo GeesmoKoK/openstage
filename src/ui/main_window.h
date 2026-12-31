@@ -7,7 +7,9 @@
 class QAction;
 
 class QStackedWidget; class QSplitter; class QLabel; class QDoubleSpinBox; class QScrollArea;
+class QTabBar;
 namespace osg::ui {
+class AssignmentTable;
 class Workspace; class PatchList; class StripsView; class Inspector; class LayoutInspector; class Palette; class Shortcuts; class ValueControl; class Meter; class TunerWindow; class MidiMonitor;
 
 class MainWindow : public QMainWindow {
@@ -30,7 +32,7 @@ class MainWindow : public QMainWindow {
   void save(bool as, std::function<void()> then = {}); void saveWhere(const QString& title, const QString& name, const QString& ext, std::function<bool(const QString&, QString*)> write, std::function<void()> then = {});
   QString chooseBundle(const QString& title, const QString& ext); void tell(const QString& title, const QString& text);
   Session& s_; Mode mode_ = EditMode, before_ = EditMode; bool sure_ = false, maximized_ = false, clipStrip_ = false;
-  QHash<QString, QAction*> acts_; QWidget* bar_; QScrollArea* scroll_; QStackedWidget *left_, *bottom_; QSplitter *across_, *down_; QLabel *help_, *load_, *now_; QWidget* lamp_; QDoubleSpinBox* tempo_; ValueControl* master_; Meter* meter_;
+  QHash<QString, QAction*> acts_; QWidget* bar_; QScrollArea* scroll_; QTabBar* tabs_; AssignmentTable* table_; QWidget* middle_; QStackedWidget *left_, *bottom_; QSplitter *across_, *down_; QLabel *help_, *load_, *now_; QWidget* lamp_; QDoubleSpinBox* tempo_; ValueControl* master_; Meter* meter_;
   QList<QPointer<PluginWindow>> plugins_; TunerWindow* tuner_ = nullptr; MidiMonitor* monitor_ = nullptr;
 };
 

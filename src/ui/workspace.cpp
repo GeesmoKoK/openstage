@@ -209,7 +209,8 @@ void Workspace::mousePressEvent(QMouseEvent* e) {
   start_ = band_ = toLayout(e->position()); const bool add = e->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier); const QString hit = controlAt(start_);
   if (mode_ == LayoutMode) {
     handle_ = handleAt(start_); ++serial_;
-    if (handle_ < 0 && (hit.isEmpty() || add || !s_.controls().contains(hit))) select(hit, add);
+    late_ = handle_ < 0 && add && s_.controls().contains(hit) ? hit : QString();   // taken out of the selection only if it is not dragged
+    if (handle_ < 0 && late_.isEmpty() && (hit.isEmpty() || add || !s_.controls().contains(hit))) select(hit, add);
     if (handle_ < 0 && hit.isEmpty()) { drag_ = Band; return; }
     if (handle_ < 0 && (e->modifiers() & Qt::AltModifier)) layout::duplicate(s_, 0);
     drag_ = handle_ >= 0 ? Resize : Move; startRect_ = selectionRect(); startRects_.clear();
@@ -235,6 +236,8 @@ void Workspace::mouseMoveEvent(QMouseEvent* e) {
   QPointF d = p - start_; guides_.clear();
   if ((d * scale()).manhattanLength() < 3 && !s_.undoName().startsWith(tr("Move"))) return;
   const auto& l = s_.layout(); QRectF to = startRect_;
+  late_.clear();
+  const bool line = drag_ == Move && (e->modifiers() & Qt::ShiftModifier), flat = std::fabs(d.x()) >= std::fabs(d.y()); if (line) (flat ? d.ry() : d.rx()) = 0;   // along one axis
   if (drag_ == Move) to.translate(d);
   else {
     if (handle_ == 0 || handle_ >= 6) to.setLeft(std::min(to.right() - 12, to.left() + d.x())); if (handle_ >= 2 && handle_ <= 4) to.setRight(std::max(to.left() + 12, to.right() + d.x()));
@@ -246,8 +249,8 @@ void Workspace::mouseMoveEvent(QMouseEvent* e) {
     auto best = [&](const std::vector<double>& at, std::initializer_list<double> mine, double& off, double& where) { double b = 6 / scale(); bool ok = false; for (double m : mine) for (double a : at) if (std::fabs(a - m) < b) { b = std::fabs(a - m); off = a - m; where = a; ok = true; } return ok; };
     double off = 0, at = 0;
     if (drag_ == Move) {
-      if (best(xs, {to.left(), to.center().x(), to.right()}, off, at)) { to.translate(off, 0); guides_.push_back({at, 0, at, l.height}); }
-      if (best(ys, {to.top(), to.center().y(), to.bottom()}, off, at)) { to.translate(0, off); guides_.push_back({0, at, l.width, at}); }
+      if ((!line || flat) && best(xs, {to.left(), to.center().x(), to.right()}, off, at)) { to.translate(off, 0); guides_.push_back({at, 0, at, l.height}); }
+      if ((!line || !flat) && best(ys, {to.top(), to.center().y(), to.bottom()}, off, at)) { to.translate(0, off); guides_.push_back({0, at, l.width, at}); }
     } else {
       const bool left = handle_ == 0 || handle_ >= 6, right = handle_ >= 2 && handle_ <= 4, top = handle_ <= 2, bottom = handle_ >= 4 && handle_ <= 6;
       if ((left || right) && best(xs, {left ? to.left() : to.right()}, off, at)) { left ? to.setLeft(at) : to.setRight(at); guides_.push_back({at, 0, at, l.height}); }
@@ -270,6 +273,8 @@ void Workspace::mouseReleaseEvent(QMouseEvent*) {
     else if (c->type == ControlType::DrumPad || ((c->type == ControlType::Button || c->type == ControlType::FootSwitch || c->type == ControlType::Sustain) && isMomentary(*c))) s_.engine.setControl(id, 0);
     note_ = -1;
   }
+  if (drag_ == Move && !late_.isEmpty()) select(late_, true);
+  late_.clear();
   if (drag_ == Band) { QStringList l; const QRectF r = QRectF(start_, band_).normalized(); if (r.width() > 3) { for (auto& c : s_.layout().controls) if (c.type != ControlType::Background && r.intersects({c.x, c.y, c.w, c.h})) l << q(c.uid); s_.selectControls(l); } }
   drag_ = None; guides_.clear(); update();
 }

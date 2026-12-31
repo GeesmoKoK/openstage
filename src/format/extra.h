@@ -38,7 +38,7 @@ template <class F> void fields(Mapping& s, F&& f) {
 }
 template <class F> void fields(Assignment& s, F&& f) {
   f("device", s.device); f("channel", s.channel, 0, 16); f("type", s.type, 0, 5); f("number", s.number, 0, 16383); f("mode", s.mode, 0, 6);
-  f("thruAuto", s.thruAuto); f("feedbackPort", s.feedbackPort);
+  f("thruAuto", s.thruAuto); f("thruAlways", s.thruAlways); f("feedbackPort", s.feedbackPort);
 }
 template <class F> void fields(ScreenControl& s, F&& f) {
   f("name", s.name); f("type", s.type, 0, (int)ControlType::Count - 1); f("x", s.x, -1e5, 1e5); f("y", s.y, -1e5, 1e5); f("w", s.w, 0, 1e5); f("h", s.h, 0, 1e5);

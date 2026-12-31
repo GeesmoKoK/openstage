@@ -47,7 +47,7 @@ class Workspace : public QWidget {
   Mode mode_ = EditMode;
   Drag drag_ = None;
   bool learning_ = false;
-  QString active_; int handle_ = -1, note_ = -1, serial_ = 0; float startValue_ = 0;
+  QString active_, late_; int handle_ = -1, note_ = -1, serial_ = 0; float startValue_ = 0;
   QPointF start_, band_; QRectF startRect_; std::map<std::string, QRectF> startRects_;
   std::vector<QLineF> guides_;
   struct Seen { float value = -1; QString text; std::vector<int> held; float peak[2] = {}, hold[2] = {}; double pos = -1; };

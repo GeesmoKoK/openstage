@@ -14,6 +14,7 @@
 #include "form.h"
 #include "library.h"
 #include "mapping.h"
+#include "strips.h"
 #include "workspace.h"
 
 namespace osg::ui {
@@ -145,7 +146,7 @@ void Inspector::stripPages() {
     if (st.type == StripType::Audio || st.type == StripType::Aux) { auto* w = new QSpinBox; w->setRange(1, 64); w->setValue(st.type == StripType::Audio ? st.input + 1 : st.input); const bool audio = st.type == StripType::Audio; const QString t = audio ? tr("Input channel") : tr("Input bus"); f.put(t, w); connect(w, &QSpinBox::valueChanged, w, f.set<int>(t, [audio](Strip& x, int v) { x.input = audio ? v - 1 : v; }, true)); f.check(tr("Stereo input"), &Strip::inputStereo); }
     if (st.type != StripType::Master && st.type != StripType::External) {
       auto* o = new QComboBox; for (int i = 1; i <= 16; ++i) o->addItem(tr("Output %1-%2").arg(i * 2 - 1).arg(i * 2)); for (int i = 1; i <= 64; ++i) o->addItem(tr("Bus %1").arg(i)); o->setCurrentIndex(st.outputIsBus ? 15 + st.output : st.output / 2);
-      if (st.type != StripType::Output) { f.put(tr("Output"), o); connect(o, &QComboBox::activated, o, f.set<int>(tr("Output"), [](Strip& x, int v) { x.outputIsBus = v >= 16; x.output = v >= 16 ? v - 15 : v * 2; }, false)); } else { delete o; f.num(tr("First channel"), &Strip::output, 0, 62); }
+      if (st.type != StripType::Output) { f.put(tr("Output"), o); connect(o, &QComboBox::activated, o, f.set<int>(tr("Output"), [this](Strip& x, int v) { const std::string id = x.uid; x.outputIsBus = v >= 16; x.output = v >= 16 ? v - 15 : v * 2; if (v >= 16) addReturn(s_, id, v - 15); }, false)); } else { delete o; f.num(tr("First channel"), &Strip::output, 0, 62); }
       f.check(tr("Stereo output"), &Strip::outputStereo); f.check(tr("Pan both sides separately"), &Strip::stereoPan); if (st.stereoPan) f.real(tr("Width"), &Strip::width, -100, 100, 5, " %", 100, 0); } }
   if (plays) { Form<Strip> f(s_, formColumn(page, h, tr("Follows the player")), key, get); f.check(tr("Volume from controller 7"), &Strip::volumeCc); f.check(tr("Pan from controller 10"), &Strip::panCc); f.check(tr("Expression from controller 11"), &Strip::expressionCc);
     if (st.type == StripType::Instrument) { QStringList names{tr("Its own")}; std::vector<std::string> ids{""}; std::function<void(Node&)> walk = [&](Node& n) { for (auto& o : n.strips) if (o->uid != id && o->aliasOf.empty() && o->type == StripType::Instrument) { names << q(n.name + " / " + o->name); ids.push_back(o->uid); } for (auto& c : n.children) walk(*c); }; walk(s_.root());
@@ -179,12 +180,12 @@ void Inspector::stripPages() {
   if (st.type != StripType::Master && st.type != StripType::Metronome) {
     page = columns(tr("Sends"), h); auto* box = new QWidget; auto* g = new QGridLayout(box); g->setSpacing(4); g->setContentsMargins(0, 0, 0, 0); int r = 0;
     for (size_t i = 0; i < st.sends.size(); ++i, ++r) { const auto& sd = st.sends[i]; auto edit = [this, get, i](std::function<void(Send&)> fn, const QString& k) { s_.edit(tr("Change a send"), [&] { auto* x = get(); if (x && i < x->sends.size()) fn(x->sends[i]); }, k.isEmpty() ? k : QString("send:%1:%2").arg(i).arg(k)); };
-      auto* b = new QSpinBox; b->setRange(1, std::max(64, sd.bus)); b->setPrefix(tr("Bus ")); b->setValue(std::max(1, sd.bus)); connect(b, &QSpinBox::valueChanged, b, [=](int v) { edit([=](auto& x) { x.bus = v; }, "bus"); }); g->addWidget(b, r, 0);
+      auto* b = new QComboBox; for (int k = 1; k <= std::max(64, sd.bus); ++k) b->addItem(tr("Bus %1").arg(k)); b->setCurrentIndex(std::max(1, sd.bus) - 1); b->setAccessibleName(tr("Bus of the send")); connect(b, &QComboBox::activated, b, [=, this](int v) { edit([=, this](auto& x) { x.bus = v + 1; addReturn(s_, id, v + 1); }, {}); }); g->addWidget(b, r, 0);
       auto* lv = new ValueControl(ValueControl::FaderH, tr("Send level"), gainToPos(1)); lv->show01(gainToPos(sd.level)); lv->setMinimumWidth(160); connect(lv, &ValueControl::moved, lv, [=](float v) { edit([=](auto& x) { x.level = posToGain(v); }, "level"); }); g->addWidget(lv, r, 1);
       auto* m = new QComboBox; m->addItems({tr("After pan"), tr("After fader"), tr("Before fader")}); m->setCurrentIndex(int(sd.mode)); connect(m, &QComboBox::activated, m, [=](int v) { edit([=](auto& x) { x.mode = SendMode(v); }, {}); }); g->addWidget(m, r, 2);
       auto* mu = new QCheckBox(tr("Mute")); mu->setChecked(sd.mute); connect(mu, &QCheckBox::toggled, mu, [=](bool v) { edit([=](auto& x) { x.mute = v; }, {}); }); g->addWidget(mu, r, 3);
       auto* d = toolButton("minus", tr("Remove the send"), {}); connect(d, &QToolButton::clicked, this, [=, this] { s_.edit(tr("Remove a send"), [&] { auto* x = get(); if (x && i < x->sends.size()) x->sends.erase(x->sends.begin() + i); }); }); g->addWidget(d, r, 4); }
-    if (st.sends.size() < 8) { auto* add = new QPushButton(tr("Add a send")); connect(add, &QPushButton::clicked, this, [=, this] { s_.edit(tr("Add a send"), [&] { if (auto* x = get()) { Send n; n.bus = int(x->sends.size()) + 1; x->sends.push_back(n); } }); }); g->addWidget(add, r, 0); }
+    if (st.sends.size() < 8) { auto* add = new QPushButton(tr("Add a send")); add->setObjectName("addSend"); connect(add, &QPushButton::clicked, this, [=, this] { s_.edit(tr("Add a send"), [&] { if (auto* x = get()) { Send n; n.bus = int(x->sends.size()) + 1; x->sends.push_back(n); addReturn(s_, id, n.bus); } }); }); g->addWidget(add, r, 0); }
     auto* c = new QVBoxLayout; c->addWidget(box); c->addStretch(); h->addLayout(c); h->addStretch();
   }
 }
@@ -244,7 +245,9 @@ void LayoutInspector::rebuild() {
       f.choice(tr("Device"), &Assignment::device, s_.midiInputs(), tr("All devices")); f.pick(tr("Channel"), &Assignment::channel, channelNames()); f.pick(tr("Message"), &Assignment::type, {tr("None"), tr("Controller"), tr("Key"), tr("Pitch bend"), tr("Aftertouch"), tr("Program")});
       if (c->hw.type == Assignment::Cc || (c->hw.type == Assignment::Note && c->type != ControlType::Keyboard) || c->hw.type == Assignment::Program) f.num(tr("Number"), &Assignment::number, 0, 127);
       if (c->type != ControlType::Keyboard) f.pick(tr("Sends"), &Assignment::mode, {tr("Positions"), tr("Steps, two's complement"), tr("Steps, sign bit"), tr("Steps, around 64"), tr("One value"), tr("On and off by turns"), tr("On while held")});
-      f.check(tr("Pass on when it is not mapped"), &Assignment::thruAuto); f.choice(tr("Send value to"), &Assignment::feedbackPort, s_.midiOutputs(), tr("Nowhere"));
+      { auto* t = new QComboBox; t->addItems({tr("By its kind"), tr("Always"), tr("Never")}); t->setCurrentIndex(c->hw.thruAlways ? 1 : c->hw.thruAuto ? 0 : 2); f.put(tr("Pass on to strips"), t); t->setWhatsThis(tr("By its kind: volume, pan, expression, sustain, modulation, pitch bend and aftertouch also reach the instruments. Other controllers only move this control."));
+        connect(t, &QComboBox::activated, t, f.set<int>(tr("Pass on to strips"), [](Assignment& a, int i) { a.thruAlways = i == 1; a.thruAuto = i == 0; }, false)); }
+       f.choice(tr("Send value to"), &Assignment::feedbackPort, s_.midiOutputs(), tr("Nowhere"));
       Form<ScreenControl> k(s_, fl, key, get); k.pick(tr("When moved"), &ScreenControl::hwMove, {tr("As in settings"), tr("Jump to it"), tr("Catch the value first"), tr("Move by the same amount")});
     }
   }

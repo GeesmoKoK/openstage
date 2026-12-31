@@ -24,7 +24,7 @@ class Loopback : public dsp::Base, public LoopbackApi {
   }
   void onPrepare() override {
     const size_t n = (size_t)(kMaxSec * sr_ / kC + 2);
-    if (n != nc_) { nc_ = n; for (auto& b : buf_) b.reset((float*)std::calloc(n * kC * 2, sizeof(float))); which_.assign(n, 0); dirty_.assign(n, 0); len_ = 0; st_ = Empty; }
+    if (n != nc_) { nc_ = n; for (auto& b : buf_) b.reset((float*)std::calloc(n * kC * 2, sizeof(float))); which_.assign(n, 0); dirty_.assign(n, 0); for (auto& k : peak_) k.assign(n, 0); seen_ = std::vector<std::atomic<float>>(n); len_ = 0; st_ = Empty; }
   }
   void reset() override {}  // a loop outlives patch changes; Clear empties it
   void setParam(int id, float v) override {
@@ -32,11 +32,12 @@ class Loopback : public dsp::Base, public LoopbackApi {
     if (id == REC && v != old) rec_ = v >= 0.5f ? 1 : 2;
     if (id == PLAY && v != old) play_ = v >= 0.5f ? 1 : 2;
     if (id == UNDO && v != old) flip_ = true;
-    if (id == CLEAR && v >= 0.5f && old < 0.5f) clear_ = true;
+    if (id == CLEAR && v >= 0.5f) { clear_ = true; Base::setParam(CLEAR, 0); }   // springs back: every press counts
   }
   State state() const override { return st_; }
   double position() const override { return shownPos_ / sr_; }
   double length() const override { return (double)len_ / sr_; }
+  std::vector<float> peaks() const override { std::vector<float> o((size_t)((len_ + kC - 1) / kC)); for (size_t i = 0; i < o.size(); ++i) o[i] = seen_[i].load(std::memory_order_relaxed); return o; }
 
   void process(AudioBuf& a, const AudioBuf*, const MidiBuf&, MidiBuf&, const TransportInfo& t) override {
     dsp::DenormGuard dg;
@@ -44,7 +45,7 @@ class Loopback : public dsp::Base, public LoopbackApi {
     if (clear_.exchange(false)) { st_ = Empty; len_ = 0; pos_ = 0; gain_ = 0; pend_ = 0; tail_ = 0; std::fill(which_.begin(), which_.end(), 0); std::fill(dirty_.begin(), dirty_.end(), 0); quiet(REC); quiet(PLAY); quiet(UNDO); }
     if (int c = rec_.exchange(0)) pend_ = c == 1 ? pRec : (st_ == Armed ? 0 : pRecEnd), st_ = c == 1 && st_ == Empty ? Armed : c == 2 && st_ == Armed ? Empty : st_.load();
     if (int c = play_.exchange(0)) pend_ = c == 1 ? pPlay : pStop;
-    if (flip_.exchange(false)) for (size_t c = 0; c < nc_; ++c) which_[c] ^= dirty_[c], flipXf_ = kXf;
+    if (flip_.exchange(false)) for (size_t c = 0; c < nc_; ++c) which_[c] ^= dirty_[c], flipXf_ = kXf, seen_[c].store(peak_[which_[c]][c], std::memory_order_relaxed);
     const double spb = sr_ * 60 / std::max(1.0, t.bpm), bar = t.tsNum * 4.0 / std::max(1, t.tsDen);
     int64_t due = !pend_ ? -1 : 0;
     if (pend_ && pb(SYNC) && t.playing) due = std::llround((std::ceil(t.ppq / bar - 1e-6) * bar - t.ppq) * spb);
@@ -112,14 +113,19 @@ class Loopback : public dsp::Base, public LoopbackApi {
   }
   float* cell(int64_t k) { const size_t c = (size_t)(k / kC); return buf_[which_[c]].get() + k * 2; }
   void get(int64_t k, float o[2]) { const float* s = cell(k); o[0] = s[0]; o[1] = s[1]; }
-  void put(int64_t k, const float v[2]) { float* s = cell(k); s[0] = v[0]; s[1] = v[1]; }
+  void put(int64_t k, const float v[2]) {
+    float* s = cell(k); s[0] = v[0]; s[1] = v[1];
+    const size_t c = (size_t)(k / kC); float& m = peak_[which_[c]][c]; const float x = std::max(std::fabs(v[0]), std::fabs(v[1]));
+    m = k % kC == (pb(REV) ? kC - 1 : 0) ? x : std::max(m, x); seen_[c].store(m, std::memory_order_relaxed);
+  }
   void touch(int64_t k) {
     const size_t c = (size_t)(k / kC); if (dirty_[c]) return;
     const float* s = buf_[which_[c]].get() + c * kC * 2; which_[c] ^= 1; dirty_[c] = 1;
-    std::copy(s, s + kC * 2, buf_[which_[c]].get() + c * kC * 2);
+    std::copy(s, s + kC * 2, buf_[which_[c]].get() + c * kC * 2); peak_[which_[c]][c] = peak_[which_[c] ^ 1][c];
   }
   struct Free { void operator()(float* p) const { std::free(p); } };
   std::unique_ptr<float, Free> buf_[2]; std::vector<uint8_t> which_, dirty_; size_t nc_ = 0;
+  std::vector<float> peak_[2]; std::vector<std::atomic<float>> seen_;   // highest level of each chunk: of both copies, and of the one that is heard
   std::atomic<int> rec_{0}, play_{0}; std::atomic<bool> flip_{false}, clear_{false};
   std::atomic<State> st_{Empty}; std::atomic<int64_t> len_{0}; std::atomic<double> shownPos_{0};
   double pos_ = 0; int pend_ = 0, tail_ = 0, flipXf_ = 0; float gain_ = 0, wet_ = 0; bool stopping_ = false;
