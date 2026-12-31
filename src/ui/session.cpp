@@ -1,6 +1,7 @@
 #include "session.h"
 #include "look.h"
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -351,24 +352,37 @@ void Session::passSysEx(const std::string& port, const std::vector<uint8_t>& m) 
     engine.midiOut(s->midiOut, m.data(), m.size()); done.push_back(s->midiOut);
   }
 }
+static QString contentKey(const std::string& file) { QFile f(q(file)); if (!f.open(QIODevice::ReadOnly)) return {}; return QCryptographicHash::hash(f.read(8 << 20), QCryptographicHash::Sha256).toHex(); }
+static bool allowedMidi(const QString& key) { return key.isEmpty() || QSettings().value("midi/allowedFiles").toStringList().contains(key); }   // empty: cannot be read, nothing to send
+void Session::allowMidiFile(const std::string& file) { const auto k = contentKey(file); if (!allowedMidi(k)) QSettings().setValue("midi/allowedFiles", QSettings().value("midi/allowedFiles").toStringList() << k); }
+std::vector<const Strip*> Session::heldMidiFiles() {
+  std::vector<const Strip*> v; std::function<void(Node&)> walk = [&](Node& n) { for (auto& s : n.strips) if (s->type == StripType::External && !s->midiFile.empty()) if (const auto k = contentKey(s->midiFile); !allowedMidi(k) && !declined_.contains(k)) v.push_back(s.get()); for (auto& c : n.children) walk(*c); };
+  walk(root()); return v;
+}
+void Session::answerMidiFiles(bool send) {
+  for (auto* s : heldMidiFiles()) if (send) allowMidiFile(s->midiFile); else declined_ << contentKey(s->midiFile);
+  if (send) { entered_.clear(); sendFiles(); }
+}
 bool Session::sendMidiFile(const Strip& s, QString* error) {
   std::vector<TimedMidi> v; std::string err; if (!readMidiFile(s.midiFile, v, &err)) { if (error) *error = q(err); return false; }
   if (s.midiOut.empty()) { if (error) *error = tr("The strip has no MIDI port."); return false; }
-  if (toSend_.size() + v.size() > 500000) { if (error) *error = tr("Too much is waiting to be sent."); return false; }
-  const double from = toSend_.empty() ? double(now()) : std::max(double(now()), toSend_.back().at); for (auto& e : v) toSend_.push_back({from + e.ms, s.midiOut, std::move(e.data)});
+  size_t bytes = 0; for (auto& e : v) bytes += e.data.size();
+  if (toSend_.size() + v.size() > 500000 || sendBytes_ + bytes > (16 << 20)) { if (error) *error = tr("Too much is waiting to be sent."); return false; }
+  sendBytes_ += bytes; const double from = toSend_.empty() ? double(now()) : std::max(double(now()), toSend_.back().at); for (auto& e : v) toSend_.push_back({from + e.ms, s.midiOut, std::move(e.data)});
   sendDue(); return true;
 }
 void Session::sendDue() {
-  while (!toSend_.empty() && toSend_.front().at <= double(now())) { const auto e = std::move(toSend_.front()); toSend_.pop_front(); if (engine.midiOut) engine.midiOut(e.port, e.data.data(), e.data.size()); }
+  while (!toSend_.empty() && toSend_.front().at <= double(now())) { const auto e = std::move(toSend_.front()); toSend_.pop_front(); sendBytes_ -= e.data.size(); if (engine.midiOut) engine.midiOut(e.port, e.data.data(), e.data.size()); }
   if (!toSend_.empty()) sender_.start(int(std::clamp(toSend_.front().at - double(now()), 1., 60000.)));
 }
 void Session::dropSending() {   // what was cut short may have left notes on
   sender_.stop(); std::vector<std::string> ports; for (auto& e : toSend_) if (std::find(ports.begin(), ports.end(), e.port) == ports.end()) ports.push_back(e.port);
-  toSend_.clear(); if (engine.midiOut) for (auto& p : ports) for (int c = 0; c < 16; ++c) { const uint8_t off[] = {uint8_t(0xb0 | c), 123, 0}; engine.midiOut(p, off, 3); }
+  toSend_.clear(); sendBytes_ = 0; if (engine.midiOut) for (auto& p : ports) for (int c = 0; c < 16; ++c) { const uint8_t off[] = {uint8_t(0xb0 | c), 123, 0}; engine.midiOut(p, off, 3); }
 }
 void Session::sendFiles() {   // those of the patch each time, those of its set and the concert when they are entered
-  const auto was = std::move(entered_); entered_.clear();
-  for (auto* n : pathTo(root(), engine.currentPatch())) { entered_ << q(n->uid); if (n->kind == Node::Patch || !was.contains(q(n->uid))) for (auto& s : n->strips) if (s->type == StripType::External && !s->midiFile.empty()) sendMidiFile(*s); }
+  const auto was = std::move(entered_); entered_.clear(); bool held = false;
+  for (auto* n : pathTo(root(), engine.currentPatch())) { entered_ << q(n->uid); if (n->kind == Node::Patch || !was.contains(q(n->uid))) for (auto& s : n->strips) if (s->type == StripType::External && !s->midiFile.empty()) { const auto k = contentKey(s->midiFile); if (allowedMidi(k)) sendMidiFile(*s); else held |= !declined_.contains(k); } }
+  if (held) QTimer::singleShot(0, this, &Session::midiFilesHeld);
 }
 void Session::openMidi() {
   if (headless()) return;

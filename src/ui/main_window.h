@@ -29,7 +29,7 @@ class MainWindow : public QMainWindow {
  private:
   void makeActions(); void makeMenus(); QWidget* makeBar(); void arrange(); void refreshBar(); void refreshTitle(); void setHelp(QWidget*);
   bool typeNotes(QKeyEvent*); void endTyping();          // musical typing
-  void learn(bool on); void armLearn();
+  void learn(bool on); void armLearn(); void askMidiFiles();
   void guard(std::function<void()> then);                // offers to save first
   void save(bool as, std::function<void()> then = {}); void saveWhere(const QString& title, const QString& name, const QString& ext, std::function<bool(const QString&, QString*)> write, std::function<void()> then = {});
   QString chooseBundle(const QString& title, const QString& ext); void tell(const QString& title, const QString& text);

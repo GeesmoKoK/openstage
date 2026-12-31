@@ -59,6 +59,8 @@ class Session : public QObject {
   void selectControls(const QStringList&);
   Node* layoutOwner();                                // level whose layout is on screen
   Layout& layout() { return layoutOwner()->layout; }
+  // MIDI files that came with somebody else's concert are held back until the user agrees; known by their content.
+  std::vector<const Strip*> heldMidiFiles(); void answerMidiFiles(bool send); static void allowMidiFile(const std::string& file);
   bool sendMidiFile(const Strip&, QString* error = nullptr);   // at its own tempo, after what is still being sent
   void passSysEx(const std::string& port, const std::vector<uint8_t>&);   // to the external strips that let it through
   ScreenControl* control(const QString& uid);
@@ -101,7 +103,7 @@ class Session : public QObject {
   void tweaked();                                     // values: refresh
   void selectionChanged(); void nodesChanged();
   void liveChanged();                                 // another patch sounds
-  void fileChanged();
+  void fileChanged(); void midiFilesHeld();
   void touched(const osg::Mapping&);                  // the user moved a parameter; for learning
   void uiAction(int action, float value);
   void tick();                                        // 30 a second
@@ -122,7 +124,7 @@ class Session : public QObject {
   QTimer tick_, auto_, ports_;
   std::unique_ptr<sonora::IMidiDriver> midi_;
   struct Due { double at; std::string port; std::vector<uint8_t> data; };
-  std::deque<Due> toSend_; QTimer sender_; QStringList entered_; void sendDue(); void dropSending(); void sendFiles();
+  std::deque<Due> toSend_; size_t sendBytes_ = 0; QStringList declined_; QTimer sender_; QStringList entered_; void sendDue(); void dropSending(); void sendFiles();
   QStringList inputs_, outputs_;
   QStringList nodes_; int askedIn_ = 0, askedOut_ = 0; bool channelsLook_ = true, moved_ = false, audioWanted_ = false; QString autosaved_;   // file of this run, empty = none
   QString audioProblem_; qint64 audioRetry_ = 0;

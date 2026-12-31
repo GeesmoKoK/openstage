@@ -42,6 +42,7 @@ using namespace theme;
 MainWindow::MainWindow(Session& s, QWidget* parent) : QMainWindow(parent), s_(s) {
   resize(1440, 900); setMinimumSize(900, 560); setWindowIcon(icon("stage", accent)); setContextMenuPolicy(Qt::NoContextMenu);
   shortcuts = new Shortcuts(this); stage = new Workspace(s); patches = new PatchList(s); strips = new StripsView(s); inspector = new Inspector(s); layoutInspector = new LayoutInspector(s); palette = new Palette(s);
+  connect(&s_, &Session::midiFilesHeld, this, &MainWindow::askMidiFiles);
   makeActions(); makeMenus();
   scroll_ = new QScrollArea; scroll_->setWidget(stage); scroll_->setWidgetResizable(true); scroll_->setAlignment(Qt::AlignCenter); scroll_->setFocusPolicy(Qt::NoFocus);
   middle_ = new QWidget; auto* mv = new QVBoxLayout(middle_); mv->setContentsMargins(0, 0, 0, 0); mv->setSpacing(0); tabs_ = new QTabBar; tabs_->addTab(tr("Workspace")); tabs_->addTab(tr("Assignments and mappings")); tabs_->setDrawBase(false); tabs_->setExpanding(false); tabs_->setFocusPolicy(Qt::TabFocus); table_ = new AssignmentTable(s); table_->hide(); mv->addWidget(tabs_); mv->addWidget(scroll_, 1); mv->addWidget(table_, 1);
@@ -252,8 +253,16 @@ void MainWindow::startUp(int choice) {
   if (choice == 0) return newDialog();
   if (choice != 2 && !s_.recent().isEmpty() && openConcert(s_.recent().first()) && choice == 3) setMode(FullMode);
 }
+void MainWindow::askMidiFiles() {
+  if (findChild<QMessageBox*>("midiFiles")) return; const auto held = s_.heldMidiFiles(); if (held.empty()) return;
+  QStringList l; for (auto* s : held) if (l.size() < 12) l << tr("%1, to %2").arg(QFileInfo(q(s->midiFile)).fileName(), s->midiOut.empty() ? tr("no port") : q(s->midiOut));
+  auto* m = new QMessageBox(QMessageBox::Question, tr("MIDI files"), tr("This concert sends MIDI files to your instruments. They can change the settings and sounds that an instrument has stored. Send them only if you trust where the concert comes from.") + "\n\n" + l.join("\n"), QMessageBox::NoButton, this);
+  m->setObjectName("midiFiles"); m->setTextFormat(Qt::PlainText); m->setAttribute(Qt::WA_DeleteOnClose); auto* yes = m->addButton(tr("Send them"), QMessageBox::AcceptRole); auto* no = m->addButton(tr("Do not send"), QMessageBox::RejectRole); m->setDefaultButton(no);
+  connect(m, &QMessageBox::finished, this, [this, m, yes] { s_.answerMidiFiles(m->clickedButton() == yes); }); m->open();
+}
 bool MainWindow::openConcert(const QString& p) {
   QString e; if (!s_.open(p, &e)) { tell(tr("Open concert"), tr("%1 could not be opened.\n%2").arg(QFileInfo(p).fileName(), e)); return false; }
+  askMidiFiles();
   if (const auto n = s_.doc().warnings.size()) help_->setText(tr("%1 things could not be brought over. See the last tab of the concert's inspector.").arg(n)); return true;
 }
 QString MainWindow::chooseBundle(const QString& title, const QString& ext) {   // concerts and patches are folders; a plain file of the same kind is accepted too

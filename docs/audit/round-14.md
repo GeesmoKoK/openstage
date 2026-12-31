@@ -68,3 +68,6 @@ All five were checked against the source and are true; F3 was also found in the 
 
 Still open: Loopback has no snap to the beat or to the loop; no sign on screen when feedback protection mutes; the arpeggiator has no Clear or
 Delete Last; layer properties cannot be copied.
+
+After a security review: a MIDI file that the user did not choose on this computer is held back until the user agrees, since a concert from
+somebody else could change what an instrument has stored. Files are known by their content. At most 16 MB wait to be sent.
