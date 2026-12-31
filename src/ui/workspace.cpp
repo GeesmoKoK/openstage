@@ -117,6 +117,7 @@ ControlView Workspace::view(const ScreenControl& c) const {
   return v;
 }
 
+static int rowNow(const ControlView& v) { for (size_t i = 0; i < v.items.size(); ++i) if (v.items[i].current) return int(i); return -1; }
 void Workspace::tick() {
   if (!isVisible()) return;
   if (learning_) update();
@@ -124,7 +125,8 @@ void Workspace::tick() {
     auto i = seen_.find(c.uid); if (i == seen_.end()) continue;
     auto& s = i->second; bool dirty = false;
     switch (c.type) {
-      case ControlType::Text: case ControlType::Background: case ControlType::Selector: continue;
+      case ControlType::Text: case ControlType::Background: continue;
+      case ControlType::Selector: if (!c.markers) continue; dirty = rowNow(view(c)) != s.row; break;
       case ControlType::Keyboard: dirty = s_.engine.heldNotes(c.uid) != s.held; break;
       case ControlType::MeterV: case ControlType::MeterH: case ControlType::Vu: { const auto v = view(c); dirty = std::fabs(v.peak[0] - s.peak[0]) + std::fabs(v.peak[1] - s.peak[1]) + std::fabs(v.hold[0] - s.hold[0]) + std::fabs(v.hold[1] - s.hold[1]) > 1e-4; break; }
       case ControlType::Waveform: { const auto v = view(c); dirty = v.pos != s.pos || (v.peaks != nullptr) != (s.value > 0); break; }
@@ -144,7 +146,7 @@ void Workspace::paintEvent(QPaintEvent* ev) {
     const QRectF r(c.x, c.y, c.w, c.h);
     if ((c.type == ControlType::Background) != back || !dirty.intersects(r.adjusted(-4, -4, 4, 4))) continue;
     const auto v = view(c);
-    seen_[c.uid] = {c.type == ControlType::Waveform ? float(v.peaks != nullptr) : v.value, q(s_.engine.controlText(c.uid)), v.held, {v.peak[0], v.peak[1]}, {v.hold[0], v.hold[1]}, v.pos};
+    seen_[c.uid] = {c.type == ControlType::Waveform ? float(v.peaks != nullptr) : v.value, q(s_.engine.controlText(c.uid)), v.held, {v.peak[0], v.peak[1]}, {v.hold[0], v.hold[1]}, v.pos, c.type == ControlType::Selector ? rowNow(v) : -1};
     if (v.hidden && mode_ != LayoutMode) continue;
     if (v.hidden) p.setOpacity(0.35);
     paintControl(p, c, v); p.setOpacity(1);

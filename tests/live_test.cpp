@@ -1,4 +1,7 @@
 // Live engine, offline: what comes out is measured. "live_test stress" adds the threaded part alone (for the sanitizers).
+#include <mutex>
+#include <thread>
+#include <algorithm>
 #include <QCoreApplication>
 #include <atomic>
 #include <clocale>
@@ -249,6 +252,29 @@ static void reloads() {   // the present patch's program change once more
   auto again = [&] { r.e.setControl("f", 1); r.e.perform(Action::CurrentProgram, 9 / 127.f); r.run(0.01); r.e.poll(); return r.e.stripGain("s"); }; CHECK(again() != 0.5f, "stays as played"); r.e.settings().reload = true; CHECK(again() == 0.5f, "back as saved: %f", r.e.stripGain("s")); CHECK(!r.e.compareOn(), "and goes on from there");
 }
 
+namespace { struct Hosted : Sine, EditedAware {   // keeps its parameter in its own state, as a VST3 does
+  float v = 0; int paramCount() const override { return 1; } sonora::ParamInfo paramInfo(int) const override { sonora::ParamInfo p{}; p.id = 7; p.name = "Cut"; p.min = 0; p.max = 1; p.def = 0; return p; }
+  void setParam(int, float x) override { v = x; } float getParam(int) const override { return v; }
+  size_t saveState(uint8_t* b, size_t n) const override { if (b && n) b[0] = (uint8_t)std::lround(v * 100); return 1; } bool loadState(const uint8_t* b, size_t n) override { if (n) v = b[0] / 100.f; return true; }
+  bool takeEdited() override { return false; } bool ownsState() const override { return true; } };
+SONORA_REGISTER("test.hosted", Hosted, "Test", "Hosted", true); }
+static void hosted() {   // a mapped parameter returns to the value of the concert, not to that of the maker
+  Rig r; auto& a = Rig::node(*r.setA, Node::Patch, "a"); Rig::node(*r.setA, Node::Patch, "b"); auto& s = Rig::strip(a, StripType::Instrument, "s"); s.instrument.id = "test.hosted"; s.instrument.params.clear(); s.instrument.state = {30};
+  r.ctl("k", ControlType::Knob); Mapping m; m.kind = Mapping::Plugin; m.strip = "s"; m.slot = -1; m.paramId = 7; r.root.mappings["k"] = {m}; r.go("a"); auto at = [&] { return r.e.processor("s", -1)->getParam(7); };
+  CHECK(std::fabs(at() - 0.3f) < 1e-4, "as in the concert: %f", at()); r.e.setControl("k", 0.8f); r.run(0.01); CHECK(at() > 0.7f, "moves: %f", at()); { auto c = cloneDoc(*r.d); r.e.keepValues({}, c->root.get()); }
+  r.e.selectPatch("b"); r.run(0.1); r.e.selectPatch("a"); r.run(0.1); CHECK(std::fabs(at() - 0.3f) < 1e-4, "and returns: %f", at());
+  r.e.setControl("k", 0.8f); r.run(0.01); r.e.keepValues(); r.e.selectPatch("b"); r.run(0.1); r.e.selectPatch("a"); r.run(0.1); CHECK(at() > 0.7f, "saved: stays: %f", at());
+}
+static void outside() {   // two patches play the same synth outside
+  for (int chan : {1, 2}) { Rig r; std::vector<std::vector<uint8_t>> out; r.e.midiOut = [&](const std::string&, const uint8_t* b, size_t n) { out.emplace_back(b, b + n); }; for (auto [n, c] : {std::pair{"a", 1}, {"b", chan}}) { auto& x = Rig::strip(Rig::node(*r.setA, Node::Patch, n), StripType::External, n[0] == 'a' ? "xa" : "xb"); x.midiOut = "synth"; x.midiOutChannel = c; x.program = c; x.input = -1; }
+    auto sent = [&](int st, int d1, int d2 = -1) { return std::count_if(out.begin(), out.end(), [&](auto& m) { return m[0] == st && m[1] == d1 && (d2 < 0 || m[2] == d2); }); };
+    r.go("a"); r.m(0x90, 60, 100); r.run(0.1); r.m(0xE0, 0, 100); r.m(0xD0, 90, 0); r.run(0.05); r.e.selectPatch("b"); r.run(0.05); r.m(0x80, 60, 0); r.m(0xB0, 64, 127); r.m(0x90, 64, 100); out.clear(); r.run(2.5);
+    if (chan == 1) CHECK(!sent(0xB0, 120) && !sent(0xB0, 123) && !sent(0xB0, 64, 0), "the new patch plays on"); else CHECK(sent(0xB0, 120) == 1 && sent(0xE0, 0, 64) == 1 && sent(0xD0, 0) == 1, "the old one is let go: %zu", out.size()); }
+  Rig r; std::vector<std::vector<uint8_t>> out; r.e.midiOut = [&](const std::string&, const uint8_t* b, size_t n) { out.emplace_back(b, b + n); }; auto& x = Rig::strip(Rig::node(*r.setA, Node::Patch, "a"), StripType::External, "xa"); x.midiOut = "synth"; x.program = 5; x.input = -1; Rig::node(*r.setA, Node::Patch, "b");
+  r.go("a"); r.m(0x90, 60, 100); r.m(0xE0, 0, 100); r.run(0.05); r.e.selectPatch("b"); r.run(0.05); out.clear(); r.m(0xE0, 0, 64); r.run(0.05); CHECK(out.size() == 1 && out[0] == (std::vector<uint8_t>{0xE0, 0, 64}), "the wheel comes back in the old patch: %zu", out.size());
+  r.e.selectPatch("a"); r.run(0.05); out.clear(); r.e.resendPrograms("other"); r.run(0.01); CHECK(out.empty(), "not to others"); r.e.resendPrograms("synth"); r.run(0.01); CHECK(out.size() == 1 && out[0] == (std::vector<uint8_t>{0xC0, 5}), "program once more: %zu", out.size());
+  std::mutex mx; int got = 0; r.e.setMidiOutDirect([&](const std::string&, const uint8_t*, size_t) { std::lock_guard<std::mutex> l(mx); ++got; }); std::vector<float> z(512); const float* in[2] = {z.data(), z.data()}; float* o[2] = {z.data(), z.data()}; r.m(0x90, 62, 100); r.e.render(in, 2, o, 2, 512); for (int i = 0; i < 500; ++i) { { std::lock_guard<std::mutex> l(mx); if (got) break; } std::this_thread::sleep_for(std::chrono::milliseconds(10)); } r.e.setMidiOutDirect(nullptr); CHECK(got == 1, "sent without the window: %d", got);
+}
 static void tails() {   // the time limit for the previous patch does not hold for instruments, unless they would never end
   for (int kind : {0, 1}) {
     Rig r; auto& a = Rig::node(*r.setA, Node::Patch, "a"); Rig::node(*r.setA, Node::Patch, "b"); auto& s = Rig::strip(a, StripType::Instrument, "s"); if (kind) { Slot f; f.id = "osg.transpose"; if (!sonora::ProcessorRegistry::create(f.id)) f.id = "osg.arp"; s.midiFx.push_back(f); }
@@ -423,7 +449,7 @@ static void stress() {
 int main(int argc, char** argv) {
   QCoreApplication app(argc, argv); std::setlocale(LC_NUMERIC, "C");
   const auto tmp = std::filesystem::temp_directory_path() / ("openstage-live-" + newUid()); std::filesystem::create_directories(tmp);
-  if (argc < 2) { levels(); routing(); notes(); overrides(); patchChange(); programs(); steps(); reloads(); layers(); edited(); lost(); ahead(); tails(); looptempo(); controls(); clocks(); audioIn(tmp.string()); tunerMute(); alias(); }
+  if (argc < 2) { levels(); routing(); notes(); overrides(); patchChange(); programs(); steps(); reloads(); layers(); edited(); lost(); ahead(); tails(); hosted(); outside(); looptempo(); controls(); clocks(); audioIn(tmp.string()); tunerMute(); alias(); }
   stress();
   std::filesystem::remove_all(tmp);
   std::puts(fails ? "live FAILED" : "live ok"); return fails != 0;

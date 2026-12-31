@@ -52,7 +52,7 @@ Session::Session(QObject* parent) : QObject(parent) {
   adopt(newConcert(), true);
 }
 Session::~Session() {
-  dropSending(); if (midi_) midi_->setInputCallback({});
+  dropSending(); engine.setMidiOutDirect(nullptr); if (midi_) midi_->setInputCallback({});
   midi_.reset();
   engine.closeAudio();
   engine.setConcert(nullptr);
@@ -116,10 +116,10 @@ QString Session::assignHardware(const QString& id, const Assignment& a) {
 }
 void Session::autosave() {
   if (!dirty()) return;
-  captureAll();
+  captureStates(); auto copy = cloneDoc(*doc_); engine.keepValues({}, copy->root.get());   // the open concert keeps the values that patches return to
   QString to = autosaved_; for (int i = 0; to.isEmpty(); ++i) if (!QFileInfo::exists(kept(i))) to = kept(i);
   std::string err;
-  if (writeConcert(*doc_, to.toStdString(), &err, &placed_, true)) { QSettings().setValue(keptKey(to), path()); autosaved_ = to; }
+  if (writeConcert(*copy, to.toStdString(), &err, &placed_, true)) { QSettings().setValue(keptKey(to), path()); autosaved_ = to; }
 }
 std::optional<Session::Recovery> Session::recoverable() const {
   if (!autosaved_.isEmpty()) return {};
@@ -440,13 +440,14 @@ void Session::openMidi() {
     if (d[0] == 0xf0) { if (n <= (1 << 20) && d[n - 1] == 0xf7) QMetaObject::invokeMethod(this, [this, port = id.rfind("in:", 0) == 0 ? id.substr(3) : id, m = std::vector<uint8_t>(d, d + n)] { passSysEx(port, m); }, Qt::QueuedConnection); return; }
     engine.midi({id.rfind("in:", 0) == 0 ? id.substr(3) : id, d[0], n > 1 ? d[1] : uint8_t(0), n > 2 ? d[2] : uint8_t(0)});
   });
+  engine.setMidiOutDirect([m = midi_.get()](const std::string& port, const uint8_t* d, size_t n) { m->send("out:" + port, d, n, 0); });   // notes do not wait for the window
   auto refresh = [this] {
     QStringList in, out; const auto off = QSettings().value("midi/disabled").toStringList();
     for (auto& p : midi_->listPorts()) {
       const QString name = q(p.name);
       if (name.contains("OpenStage")) continue;
       if (p.isInput) { in << name; if (off.contains(name)) midi_->closePort(p.id); else midi_->openInput(p.id); if (off.contains(name) && !off_.contains(name)) engine.release(p.name); }
-      if (p.isOutput) { out << name; midi_->openOutput(p.id); }
+      if (p.isOutput) { out << name; midi_->openOutput(p.id); if (!outputs_.contains(name)) engine.resendPrograms(p.name); }
     }
     for (auto& gone : inputs_) if (!in.contains(gone)) { midi_->closePort("in:" + gone.toStdString()); engine.release(gone.toStdString()); }
     for (auto& gone : outputs_) if (!out.contains(gone)) midi_->closePort("out:" + gone.toStdString());   // opened afresh when it is back

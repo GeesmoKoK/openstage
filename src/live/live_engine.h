@@ -63,7 +63,9 @@ class LiveEngine {
   std::string controlTarget(const std::string& control) const;                   // parameter name
   void resetControl(const std::string& control);                                 // to the saved value
   bool takeMoved();                                                              // a mapped control changed something since the last call
-  void keepValues(const std::vector<Node*>& before = {});                                                             // what mapped controls changed -> concert, before saving
+  void resendPrograms(const std::string& port);          // an external instrument is back: bank and program once more
+  void keepValues(const std::vector<Node*>& before = {}, Node* into = nullptr);   // into: a copy of the concert; this one and the engine stay as they are
+                                                                                                                     // what mapped controls changed -> concert, before saving
   void saveControls();                                                           // current values -> Mapping::saved
   void perform(Action, float value = 1);                                         // on/off actions: > 0 switches over, 0 = off
   // Learn: the next hardware message, instead of being played. Called from poll().

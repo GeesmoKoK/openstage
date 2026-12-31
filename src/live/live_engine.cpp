@@ -104,6 +104,7 @@ class Ports {
 struct Inst {                        // a plug-in; lives as long as its slot, whatever the graph does
   std::string id; std::shared_ptr<Processor> p;
   std::map<int, float> params; Bytes state; std::string file;   // what the concert last asked for
+  std::map<int, float> home;         // hosted plug-ins: mapped parameters as they were in that state, control thread
   std::atomic<bool> bypass{false}; int mBypass = -1;
   float wet = 1; bool off = false;   // audio thread
   LoopbackApi* loop = nullptr; int noFile = 0;
@@ -124,7 +125,7 @@ struct StripState {                  // what a strip keeps between graphs
   // ---- audio thread ----
   std::vector<float> buf[2]; MidiEvent ev[kEv]; int nEv = 0;
   Held held[kHeld]; int nHeld = 0, pedalNotes = 0; bool sustain = false, killing = false;
-  int bend = 8192, sentTune = 0; uint64_t block = 0; bool live = false;
+  int bend = 8192, touch = 0, sentTune = 0; uint64_t block = 0; bool live = false;
   double age = 0, quiet = 0; float fade = 1;
   Smooth fader, coef[4], sendS[kSends];
   int zeroAt = 0, crossings = 0, hot = 0, calm = 0, winPos = 0; double gapSum = 0, gapSq = 0, energy = 0, lastRms = 0; float prev = 0;  // feedback detector
@@ -230,7 +231,7 @@ struct LiveEngine::Impl : AudioCallback {
     if (s.state != i.state) {
       Bytes now(i.p->saveState(nullptr, 0)); if (!now.empty()) i.p->saveState(now.data(), now.size());
       if (!s.state.empty() && !foreignState(s.state) && now != s.state) i.p->loadState(s.state.data(), s.state.size());   // equal when it was just captured from here
-      i.state = s.state; i.params.clear();
+      i.state = s.state; i.params.clear(); i.home.clear();
     }
     if (s.file != i.file) {
       i.noFile = 0;
@@ -379,6 +380,7 @@ struct LiveEngine::Impl : AudioCallback {
     const int n = (int)g.e.size();
     for (int i = 0; i < n; ++i) {
       auto& e = g.e[(size_t)i]; e.from = i;
+      if (e.g->type == StripType::External) for (int j = 0; j < n; ++j) if (auto& o = g.e[(size_t)j]; j != i && !o.tail && o.g->type == StripType::External && o.g->outPort == e.g->outPort && o.g->outCh == e.g->outCh) e.shared = true;   // the same instrument outside
       if (!e.g->instr.i) continue;
       int best = -1;
       for (int j = 0; j < n; ++j) if (g.e[(size_t)j].g->instr.i == e.g->instr.i) { if (j != i) e.shared = true; if (best < 0 || (g.e[(size_t)best].tail && !g.e[(size_t)j].tail)) best = j; }
@@ -425,6 +427,7 @@ struct LiveEngine::Impl : AudioCallback {
       x.st = st->second;
       if (m.kind == Mapping::Plugin) {
         x.i = instOf(m.strip, m.slot); ParamInfo pi{}; if (!x.i || (m.paramId != kBypass && !info(*x.i->p, m.paramId, pi))) continue;
+        if (m.paramId != kBypass && dynamic_cast<EditedAware*>(x.i->p.get())) x.i->home.try_emplace(m.paramId, x.i->p->getParam(m.paramId));
         if (m.paramId == kBypass) x.steps = 2; else { x.lo = pi.min; x.hi = pi.max; x.steps = pi.stepped ? std::max(2, pi.steps) : 0; }
       }
       o.maps.push_back(x);
@@ -501,6 +504,7 @@ struct LiveEngine::Impl : AudioCallback {
   template <class M> void back(M& m) {   // to the saved value, else to what the concert says
     if (m.m.hasSaved) { setNorm(m, m.m.saved, false); return; }
     if (m.i && m.m.paramId == kBypass) m.i->bypass = m.i->mBypass > 0;
+    else if (auto h = m.i ? m.i->home.find(m.m.paramId) : decltype(m.i->home.end()){}; m.i && h != m.i->home.end()) m.i->p->setParam(m.m.paramId, h->second);
     else if (m.i) { ParamInfo pi; auto v = m.i->params.find(m.m.paramId); if (v != m.i->params.end()) m.i->p->setParam(m.m.paramId, v->second); else if (info(*m.i->p, m.m.paramId, pi)) m.i->p->setParam(m.m.paramId, pi.def); }
     else if (m.m.param == StripParam::Volume) m.st->gain = m.st->mGain; else if (m.m.param == StripParam::Pan) m.st->pan = m.st->mPan;
   }
@@ -712,7 +716,7 @@ struct LiveEngine::Impl : AudioCallback {
     if (num == 11 && s.exprCc) { st.expr = v; return; }
     if (num == kBend) { bendTo(s, c, (int)std::lround(v * 16383), frame); return; }
     const int d = (int)std::lround(v * 127);
-    if (num == kTouch) { push(st, 0xD0 | c, d, 0, frame); return; }
+    if (num == kTouch) { st.touch = d; push(st, 0xD0 | c, d, 0, frame); return; }
     if (num == 64) { st.sustain = d >= 64; if (!st.sustain) st.pedalNotes = 0; }
     if (num >= 0) push(st, 0xB0 | c, num, d, frame);
   }
@@ -725,7 +729,7 @@ struct LiveEngine::Impl : AudioCallback {
       const GStrip& s = *e.g; if (!hears(s, port, ch)) continue;
       const int c = outCh(s, ch); int n = num; float x = v;
       if (num == 64 && v < 0.5f && s.st->sustain && (e.tail || blocked)) { toStrip(s, c, 64, 0, frame); continue; }  // a pedal that went down here always comes up
-      if (e.tail || blocked) continue;
+      if (e.tail ? !(num == kBend ? s.st->bend != 8192 : num == kTouch && s.st->touch) : blocked) continue;   // what was bent goes back with the wheel
       if ((n == kBend && s.fBend) || (n == 1 && s.fMod) || (n == 64 && s.fSus) || (n == 11 && s.fExp) || (n == kTouch && s.fTouch)) continue;
       for (auto& m : s.moves) if (n >= 0 && m.cc == n && (m.port < 0 || m.port == port) && (!m.channel || m.channel == ch + 1)) { n = m.to < 0 ? -99 : m.to; }
       if (n == -99) continue;
@@ -1007,7 +1011,9 @@ struct LiveEngine::Impl : AudioCallback {
       if (const int b = st.tuneBend; b != st.sentTune && !e.tail) { st.sentTune = b; bendTo(s, 0, st.bend, 0); }
       if (st.killing) {
         for (int k = 0; k < st.nHeld; ++k) push(st, 0x80 | (st.held[k].outSt & 15), st.held[k].out, 0, 0);
-        push(st, 0xB0, 64, 0, 0); if (!e.shared) for (int c = 0; c < 16; ++c) { push(st, 0xB0 | c, 123, 0, 0); push(st, 0xB0 | c, 120, 0, 0); }
+        const bool out = s.type == StripType::External; if (!out || !e.shared || st.sustain) push(st, 0xB0, 64, 0, 0);
+        if (!e.shared) for (int c = 0; c < (out ? 1 : 16); ++c) { push(st, 0xB0 | c, 123, 0, 0); push(st, 0xB0 | c, 120, 0, 0); if (st.bend != 8192) push(st, 0xE0 | c, 0, 64, 0); if (st.touch) push(st, 0xD0 | c, 0, 0, 0); }
+        if (!e.shared) { st.bend = 8192; st.sentTune = st.touch = 0; }
         st.nHeld = st.pedalNotes = 0; st.sustain = false;
       }
       for (auto& m : s.midi) {
@@ -1139,7 +1145,7 @@ struct LiveEngine::Impl : AudioCallback {
     for (auto& e : graph->e) {
       const Strip* s = doc && !e.tail ? findStrip(*doc->root, e.g->st->uid) : nullptr; if (!s) continue;
       e.g->st->mute = s->mute; e.g->st->solo = s->solo; for (size_t k = 0; k < s->sends.size() && k < kSends; ++k) e.g->st->send[k] = s->sends[k].mute ? 0.f : s->sends[k].level;
-      for (auto& [k, i] : e.g->st->inst) if (i->id.rfind("vst3:", 0) == 0 && !i->state.empty()) i->p->loadState(i->state.data(), i->state.size());
+      for (auto& [k, i] : e.g->st->inst) if (i->id.rfind("vst3:", 0) == 0 && !i->state.empty()) { i->p->loadState(i->state.data(), i->state.size()); for (auto& [id, v] : i->home) i->p->setParam(id, v); }
     }
     for (auto& c : graph->controls) for (auto& m : c.maps) if (m.m.kind != Mapping::DoAction && m.m.hasSaved && (m.m.onPatch == OnPatch::Setting ? set.onPatch : m.m.onPatch) == OnPatch::Reset) setNorm(m, m.m.saved, false);
   }
@@ -1212,6 +1218,9 @@ IAudioDriver* LiveEngine::driver() const { return d->drv.get(); }
 void LiveEngine::prepareOffline(double sr, int maxBlock) { closeAudio(); d->reprepare(sr, std::clamp(maxBlock, 16, 8192), true); }
 void LiveEngine::render(const float* const* in, int nIn, float* const* out, int nOut, int frames) { d->render(in, nIn, out, nOut, frames); }
 
+void LiveEngine::resendPrograms(const std::string& port) {
+  if (d->graph) for (auto& e : d->graph->e) if (const auto& s = *e.g; !e.tail && s.type == StripType::External && s.outPort == d->outs.id(port) && s.outPort >= 0) { In i; i.kind = In::StripCc; i.strip = s.st->id; i.cc = kProgram; i.v = (float)s.st->program; i.t = nowNs(); d->evq.push(i); }
+}
 void LiveEngine::pluginsFound() {
   if (!d->doc) return;
   size_t gone = 0; for (auto& [k, s] : d->states) gone += std::erase_if(s->inst, [](auto& i) { auto* e = dynamic_cast<EditedAware*>(i.second->p.get()); return e && e->absent(); });
@@ -1338,19 +1347,20 @@ void LiveEngine::resetControl(const std::string& uid) {
 }
 bool LiveEngine::takeMoved() {
   bool any = d->moved.exchange(false);
-  for (auto& [k, s] : d->states) for (auto& [n, i] : s->inst) if (auto* e = dynamic_cast<EditedAware*>(i->p.get())) any |= e->takeEdited();
+  for (auto& [k, s] : d->states) for (auto& [n, i] : s->inst) if (auto* e = dynamic_cast<EditedAware*>(i->p.get()); e && e->takeEdited()) { any = true; for (auto& [id, v] : i->home) v = i->p->getParam(id); }
   return any;
 }
 // before: the steps of undo; those that held the value of now take the new one too, so that undoing something else moves no fader.
-void LiveEngine::keepValues(const std::vector<Node*>& before) {
+void LiveEngine::keepValues(const std::vector<Node*>& before, Node* into) {
   if (!d->doc || !d->doc->root || d->compare) return;
+  Node& to = into ? *into : *d->doc->root;
   auto put = [&](Strip& s, auto&& at, const auto& v) {   // at: finds the value in a strip, null when it has none
     auto* now = at(s); if (!now || *now == v) return; const auto was = *now; *now = v;
     for (auto* r : before) if (auto* x = findStrip(*r, s.uid)) if (auto* p = at(*x); p && *p == was) *p = v;
   };
   auto keep = [&](const Mapping& m) {
     if (m.kind == Mapping::AllStrips || noSuchSend(m)) return;
-    auto* s = findStrip(*d->doc->root, m.strip); auto st = d->states.find(m.strip); if (!s || st == d->states.end()) return;
+    auto* s = findStrip(to, m.strip); auto st = d->states.find(m.strip); if (!s || st == d->states.end()) return;
     StripState& x = *st->second;
     if (m.kind == Mapping::Strip) switch (m.param) {
       case StripParam::Volume: if (x.gain != x.mGain) put(*s, [](Strip& k) { return &k.gain; }, x.gain.load()); return;
@@ -1362,12 +1372,12 @@ void LiveEngine::keepValues(const std::vector<Node*>& before) {
     }
     if (m.kind != Mapping::Plugin) return;
     auto in = d->instOf(m.strip, m.slot); if (!in || !keepable(m, in->id)) return;
-    if (m.slot == -1 && !s->aliasOf.empty()) s = findStrip(*d->doc->root, s->aliasOf);
+    if (m.slot == -1 && !s->aliasOf.empty()) s = findStrip(to, s->aliasOf);
     if (!s) return;
     auto slotOf = [&](Strip& k) { Slot* sl = m.slot == -1 ? &k.instrument : m.slot >= 100 ? (size_t)(m.slot - 100) < k.midiFx.size() ? &k.midiFx[(size_t)m.slot - 100] : nullptr : m.slot >= 0 && (size_t)m.slot < k.audioFx.size() ? &k.audioFx[(size_t)m.slot] : nullptr; return sl && sl->id == in->id ? sl : nullptr; };
     Slot* sl = slotOf(*s); if (!sl) return;
     if (m.paramId == kBypass) { put(*s, [&](Strip& k) { auto* y = slotOf(k); return y ? &y->bypass : nullptr; }, in->bypass.load()); return; }
-    if (sl->id.rfind("vst3:", 0) == 0) return;   // hosted plug-ins keep all of it in their state
+    if (auto h = in->home.find(m.paramId); h != in->home.end()) { if (!into) h->second = in->p->getParam(m.paramId); return; }   // hosted plug-ins keep all of it in their state
     ParamInfo pi{}; if (Impl::info(*in->p, m.paramId, pi)) if (const float v = in->p->getParam(m.paramId); sl->params.count(m.paramId) ? sl->params[m.paramId] != v : v != pi.def) put(*s, [&](Strip& k) { auto* y = slotOf(k); return y ? &y->params.try_emplace(m.paramId, pi.def).first->second : nullptr; }, v);
   };
   std::function<void(Node&)> walk = [&](Node& n) { for (auto& [_, v] : n.mappings) for (auto& m : v) keep(m); for (auto& c : n.children) walk(*c); };

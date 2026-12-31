@@ -1,6 +1,7 @@
 // Concert and patch bundles: folders of property lists. What the samples prove is read and written; the rest stays as it was.
 #include "concert_file.h"
 #include "sonora/dsp_api.h"
+#include <cerrno>
 #include <iterator>
 #include <QFile>
 #include <QString>
@@ -61,10 +62,11 @@ static bool spill(const fs::path& p, const void* d, size_t n, std::string* error
   QFile f(QString::fromStdString(p.string()));
   if (!f.open(QIODevice::WriteOnly) || f.write((const char*)d, (qint64)n) != (qint64)n || !f.flush()) return fail(error, "cannot write " + p.string() + ": " + f.errorString().toStdString());
 #ifdef _WIN32
-  _commit(f.handle());
+  const bool lost = _commit(f.handle()) != 0;
 #else
-  fsync(f.handle());                                      // the old version goes away right after the swap
+  const bool lost = fsync(f.handle()) != 0 && (errno == EIO || errno == ENOSPC || errno == EDQUOT);   // others: this file system cannot
 #endif
+  if (lost) return fail(error, "cannot write " + p.string());   // the old version goes away right after the swap
   return true;
 }
 static bool spill(const fs::path& p, const Bytes& b, std::string* error) { return spill(p, b.data(), b.size(), error); }
